@@ -211,6 +211,44 @@ class TestEsdlKpiExporter(unittest.TestCase):
         )
         self.assertEqual(emission_kpi.quantityAndUnit.unit, esdl.UnitEnum.GRAM)
 
+    @patch("kpicalculator.reporting.esdl_kpi_exporter.EnergySystemHandler")
+    def test_per_mwh_kpis_declare_mega_watt_hour(self, _mock_handler):
+        """LCOE and CO2 intensity declare their denominator as MWh."""
+        from kpicalculator.reporting.esdl_kpi_exporter import EsdlKpiExporter
+
+        # Arrange
+        exporter = EsdlKpiExporter()
+        kpis = esdl.KPIs()
+
+        # Act
+        exporter._add_financial_kpis(kpis, self.mock_kpi_results["financials"])
+        exporter._add_emission_kpis(kpis, self.mock_kpi_results["emissions"])
+
+        # Assert
+        kpi_by_name = {kpi.name: kpi for kpi in kpis.kpi}
+        for name in (_TEST_KPI_NAME_LCOE, _TEST_KPI_NAME_CO2_PER_MWH):
+            with self.subTest(name=name):
+                quantity_and_unit = kpi_by_name[name].quantityAndUnit
+                self.assertEqual(quantity_and_unit.perUnit, esdl.UnitEnum.WATTHOUR)
+                self.assertEqual(quantity_and_unit.perMultiplier, esdl.MultiplierEnum.MEGA)
+
+    @patch("kpicalculator.reporting.esdl_kpi_exporter.EnergySystemHandler")
+    def test_co2_per_mwh_converts_kilograms_to_grams(self, _mock_handler):
+        """Emission intensity arrives in kg/MWh and is exported in g/MWh."""
+        from kpicalculator.reporting.esdl_kpi_exporter import EsdlKpiExporter
+
+        # Arrange
+        exporter = EsdlKpiExporter()
+        kpis = esdl.KPIs()
+
+        # Act
+        exporter._add_emission_kpis(kpis, {"per_mwh": 72.0})
+
+        # Assert
+        kpi_by_name = {kpi.name: kpi for kpi in kpis.kpi}
+        item = kpi_by_name[_TEST_KPI_NAME_CO2_PER_MWH].distribution.stringItem[0]
+        self.assertEqual(item.value, 72000.0)
+
     def test_export_file_mode(self):
         """Test export method in file mode saves to disk and returns True."""
         from kpicalculator.reporting.esdl_kpi_exporter import EsdlKpiExporter

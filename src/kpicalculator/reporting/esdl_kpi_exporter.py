@@ -7,7 +7,7 @@ from pathlib import Path
 from esdl import esdl
 from esdl.esdl_handler import EnergySystemHandler
 
-from ..common.constants import SECONDS_PER_HOUR, TONS_TO_GRAMS
+from ..common.constants import KG_TO_GRAMS, SECONDS_PER_HOUR, TONS_TO_GRAMS
 from ..kpi_manager import EmissionResults, EnergyResults, FinancialResults, KpiResults
 from .base_exporter import BaseExporter
 
@@ -183,7 +183,12 @@ class EsdlKpiExporter(BaseExporter):
         if "lcoe" in cost_data and cost_data["lcoe"] != 0.0:
             items = [("LCOE", cost_data["lcoe"])]
             kpi = self._create_distribution_kpi(
-                "Levelized Cost of Energy [EUR/MWh]", "COST", "EURO", items, per_unit="WATTHOUR"
+                "Levelized Cost of Energy [EUR/MWh]",
+                "COST",
+                "EURO",
+                items,
+                per_unit="WATTHOUR",
+                per_multiplier="MEGA",
             )
             kpis.kpi.append(kpi)
 
@@ -256,10 +261,15 @@ class EsdlKpiExporter(BaseExporter):
         # Emissions per MWh — omit when zero (means no emission factors or no energy data)
         if "per_mwh" in emission_data and emission_data["per_mwh"] != 0.0:
             # Convert to g/MWh
-            per_mwh_grams = emission_data["per_mwh"] * TONS_TO_GRAMS
+            per_mwh_grams = emission_data["per_mwh"] * KG_TO_GRAMS
             items = [("CO2 per MWh", per_mwh_grams)]
             kpi = self._create_distribution_kpi(
-                "CO2 emissions per MWh [g/MWh]", "EMISSION", "GRAM", items, per_unit="WATTHOUR"
+                "CO2 emissions per MWh [g/MWh]",
+                "EMISSION",
+                "GRAM",
+                items,
+                per_unit="WATTHOUR",
+                per_multiplier="MEGA",
             )
             kpis.kpi.append(kpi)
 
@@ -270,6 +280,7 @@ class EsdlKpiExporter(BaseExporter):
         unit: str,
         items: list[tuple[str, float]],
         per_unit: str | None = None,
+        per_multiplier: str | None = None,
     ) -> esdl.DistributionKPI:
         """Create an ESDL DistributionKPI element with labeled data points.
 
@@ -283,6 +294,7 @@ class EsdlKpiExporter(BaseExporter):
             unit: Primary unit for the values (e.g., "EURO", "WATTHOUR")
             items: List of (label, value) tuples for the distribution
             per_unit: Optional unit for compound measures (e.g., "WATTHOUR" for EUR/MWh)
+            per_multiplier: Optional multiplier of per_unit (e.g., "MEGA" for EUR/MWh)
 
         Returns:
             Configured ESDL DistributionKPI with StringLabelDistribution containing
@@ -300,6 +312,8 @@ class EsdlKpiExporter(BaseExporter):
         # Set per unit if specified
         if per_unit:
             kpi.quantityAndUnit.perUnit = self._get_unit_enum(per_unit)
+        if per_multiplier:
+            kpi.quantityAndUnit.perMultiplier = self._get_multiplier_enum(per_multiplier)
 
         # Create distribution
         kpi.distribution = esdl.StringLabelDistribution()
@@ -344,6 +358,23 @@ class EsdlKpiExporter(BaseExporter):
             return getattr(esdl.UnitEnum, unit_name)
         except AttributeError as e:
             raise ValueError(f"Invalid ESDL unit: {unit_name}") from e
+
+    def _get_multiplier_enum(self, multiplier_name: str) -> esdl.MultiplierEnum:
+        """Convert string to ESDL MultiplierEnum with error handling.
+
+        Args:
+            multiplier_name: String name of multiplier (e.g., "KILO", "MEGA")
+
+        Returns:
+            Corresponding ESDL MultiplierEnum member
+
+        Raises:
+            ValueError: If multiplier_name is not a valid ESDL multiplier
+        """
+        try:
+            return getattr(esdl.MultiplierEnum, multiplier_name)
+        except AttributeError as e:
+            raise ValueError(f"Invalid ESDL multiplier: {multiplier_name}") from e
 
     def _create_string_item(self, label: str, value: float) -> esdl.StringItem:
         """Create an ESDL StringItem for labeled distribution data.

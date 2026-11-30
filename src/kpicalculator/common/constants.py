@@ -47,6 +47,7 @@ COST_UNIT_FACTORS: MappingProxyType[str, float] = MappingProxyType(
 # Unit conversion constants
 TONS_TO_KG = 1000
 TONS_TO_GRAMS = 1000000
+KG_TO_GRAMS = 1000
 KG_TO_TONS = 1.0 / 1000
 PERCENTAGE_TO_DECIMAL = 1.0 / 100.0
 
