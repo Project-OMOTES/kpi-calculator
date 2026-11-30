@@ -331,7 +331,7 @@ ESDL Export
 
 The exporter (``reporting/esdl_kpi_exporter.py``) writes KPI results back into an ESDL structure using ``DistributionKPI`` elements. Currently supports system-level export only.
 
-The exporter does not perform calculations — it receives pre-calculated results and formats them into ESDL-compliant XML elements.
+The exporter receives pre-calculated results, converts their units and formats them into ESDL-compliant XML elements.
 
 String-Loaded ESDL Support
 ^^^^^^^^^^^^^^^^^^^^^^^^^^

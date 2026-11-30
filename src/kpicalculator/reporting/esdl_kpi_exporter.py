@@ -7,7 +7,7 @@ from pathlib import Path
 from esdl import esdl
 from esdl.esdl_handler import EnergySystemHandler
 
-from ..common.constants import TONS_TO_GRAMS
+from ..common.constants import SECONDS_PER_HOUR, TONS_TO_GRAMS
 from ..kpi_manager import EmissionResults, EnergyResults, FinancialResults, KpiResults
 from .base_exporter import BaseExporter
 
@@ -24,8 +24,8 @@ class EsdlKpiExporter(BaseExporter):
     - File mode: Saves enhanced ESDL file to disk and returns success boolean
     - Data structure mode: Returns ESDL EnergySystem object with integrated KPIs
 
-    Note: This exporter does NOT perform any calculations. All KPI values must be
-    pre-calculated by the appropriate calculator classes.
+    Note: This exporter only converts units. All KPI values must be pre-calculated by
+    the appropriate calculator classes.
 
     .. note::
         This is an internal class, not part of the public API. Use
@@ -211,17 +211,17 @@ class EsdlKpiExporter(BaseExporter):
 
         Args:
             kpis: ESDL KPIs container to add energy KPIs to
-            energy_data: Pre-calculated energy results with consumption, production, demand,
-                efficiency
+            energy_data: Pre-calculated energy results with consumption, production and demand
+                in joules per year (exported in watt-hours), and efficiency
         """
         # Energy breakdown — only include non-zero values (zero means no time series matched)
         energy_items = []
         if "consumption" in energy_data and energy_data["consumption"] != 0.0:
-            energy_items.append(("Consumption", energy_data["consumption"]))
+            energy_items.append(("Consumption", energy_data["consumption"] / SECONDS_PER_HOUR))
         if "production" in energy_data and energy_data["production"] != 0.0:
-            energy_items.append(("Production", energy_data["production"]))
+            energy_items.append(("Production", energy_data["production"] / SECONDS_PER_HOUR))
         if "demand" in energy_data and energy_data["demand"] != 0.0:
-            energy_items.append(("Demand", energy_data["demand"]))
+            energy_items.append(("Demand", energy_data["demand"] / SECONDS_PER_HOUR))
 
         if energy_items:
             kpi = self._create_distribution_kpi(

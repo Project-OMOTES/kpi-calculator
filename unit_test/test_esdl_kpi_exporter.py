@@ -158,6 +158,35 @@ class TestEsdlKpiExporter(unittest.TestCase):
         self.assertGreater(len(efficiency_kpis), 0, "Should add efficiency KPI")
 
     @patch("kpicalculator.reporting.esdl_kpi_exporter.EnergySystemHandler")
+    def test_add_energy_kpis_converts_joules_to_watt_hours(self, _mock_handler):
+        """Energy results arrive in joules and are exported in watt-hours."""
+        from kpicalculator.reporting.esdl_kpi_exporter import EsdlKpiExporter
+
+        # Arrange: 1 MW for 8760 h, as joules; distinct factors catch swapped labels.
+        one_mw_year_j = 1e6 * 8760 * 3600
+        energy = {
+            "consumption": one_mw_year_j,
+            "production": 2 * one_mw_year_j,
+            "demand": 3 * one_mw_year_j,
+            "efficiency": 0.5,
+        }
+        exporter = EsdlKpiExporter()
+        kpis = esdl.KPIs()
+
+        # Act
+        exporter._add_energy_kpis(kpis, energy)
+
+        # Assert
+        kpi_by_name = {kpi.name: kpi for kpi in kpis.kpi}
+        breakdown = kpi_by_name[_TEST_KPI_NAME_ENERGY_BREAKDOWN_WH]
+        self.assertEqual(
+            {item.label: item.value for item in breakdown.distribution.stringItem},
+            {"Consumption": 8.76e9, "Production": 1.752e10, "Demand": 2.628e10},
+        )
+        efficiency = kpi_by_name[_TEST_KPI_NAME_ENERGY_EFFICIENCY]
+        self.assertEqual(efficiency.distribution.stringItem[0].value, 0.5)
+
+    @patch("kpicalculator.reporting.esdl_kpi_exporter.EnergySystemHandler")
     def test_add_emission_kpis(self, _mock_handler):
         """Test _add_emission_kpis adds correct emission KPI structure."""
         from kpicalculator.reporting.esdl_kpi_exporter import EsdlKpiExporter
