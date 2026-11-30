@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from esdl import esdl
+from esdl.esdl_handler import EnergySystemHandler
 
 # Test data constants
 _TEST_KPI_NAME_COST_BREAKDOWN = "High level cost breakdown"
@@ -248,6 +249,35 @@ class TestEsdlKpiExporter(unittest.TestCase):
         kpi_by_name = {kpi.name: kpi for kpi in kpis.kpi}
         item = kpi_by_name[_TEST_KPI_NAME_CO2_PER_MWH].distribution.stringItem[0]
         self.assertEqual(item.value, 72000.0)
+
+    def test_annual_kpis_declare_per_year_after_reload(self):
+        """Annual KPIs carry perTimeUnit=YEAR in the XML; other KPIs carry no time unit."""
+        from kpicalculator.reporting.esdl_kpi_exporter import EsdlKpiExporter
+
+        # Arrange
+        results = {
+            **self.mock_kpi_results,
+            "financials": {**self.mock_kpi_results["financials"], "eac": 30000.0, "tco": 700000.0},
+        }
+        handler = EnergySystemHandler()
+        EsdlKpiExporter().export(results, handler.create_empty_energy_system("Test System"))
+
+        # Act
+        reloaded = EnergySystemHandler().load_from_string(handler.to_string())
+
+        # Assert
+        units = {kpi.name: kpi.quantityAndUnit for kpi in reloaded.instance[0].area.KPIs.kpi}
+        annual = {
+            _TEST_KPI_NAME_EAC,
+            _TEST_KPI_NAME_ENERGY_BREAKDOWN_WH,
+            _TEST_KPI_NAME_CO2_EMISSIONS,
+        }
+        self.assertLessEqual(annual, units.keys())
+        for name, quantity_and_unit in units.items():
+            with self.subTest(name=name):
+                expected = esdl.TimeUnitEnum.YEAR if name in annual else esdl.TimeUnitEnum.NONE
+                self.assertEqual(quantity_and_unit.perTimeUnit, expected)
+        self.assertEqual(units[_TEST_KPI_NAME_EAC].perUnit, esdl.UnitEnum.NONE)
 
     def test_export_file_mode(self):
         """Test export method in file mode saves to disk and returns True."""

@@ -196,7 +196,7 @@ class EsdlKpiExporter(BaseExporter):
         if "eac" in cost_data and cost_data["eac"] != 0.0:
             items = [("EAC", cost_data["eac"])]
             kpi = self._create_distribution_kpi(
-                "Equivalent Annual Cost [EUR/yr]", "COST", "EURO", items, per_unit="YEAR"
+                "Equivalent Annual Cost [EUR/yr]", "COST", "EURO", items, per_time_unit="YEAR"
             )
             kpis.kpi.append(kpi)
 
@@ -217,7 +217,7 @@ class EsdlKpiExporter(BaseExporter):
         Args:
             kpis: ESDL KPIs container to add energy KPIs to
             energy_data: Pre-calculated energy results with consumption, production and demand
-                in joules per year (exported in watt-hours), and efficiency
+                in joules per year (exported in watt-hours per year), and efficiency
         """
         # Energy breakdown — only include non-zero values (zero means no time series matched)
         energy_items = []
@@ -230,7 +230,7 @@ class EsdlKpiExporter(BaseExporter):
 
         if energy_items:
             kpi = self._create_distribution_kpi(
-                "Energy breakdown [Wh]", "ENERGY", "WATTHOUR", energy_items
+                "Energy breakdown [Wh]", "ENERGY", "WATTHOUR", energy_items, per_time_unit="YEAR"
             )
             kpis.kpi.append(kpi)
 
@@ -255,7 +255,9 @@ class EsdlKpiExporter(BaseExporter):
             # Convert to grams for ESDL
             total_grams = emission_data["total"] * TONS_TO_GRAMS
             items = [("Total CO2 Emissions", total_grams)]
-            kpi = self._create_distribution_kpi("CO2 emissions [g]", "EMISSION", "GRAM", items)
+            kpi = self._create_distribution_kpi(
+                "CO2 emissions [g]", "EMISSION", "GRAM", items, per_time_unit="YEAR"
+            )
             kpis.kpi.append(kpi)
 
         # Emissions per MWh — omit when zero (means no emission factors or no energy data)
@@ -281,6 +283,7 @@ class EsdlKpiExporter(BaseExporter):
         items: list[tuple[str, float]],
         per_unit: str | None = None,
         per_multiplier: str | None = None,
+        per_time_unit: str | None = None,
     ) -> esdl.DistributionKPI:
         """Create an ESDL DistributionKPI element with labeled data points.
 
@@ -295,6 +298,7 @@ class EsdlKpiExporter(BaseExporter):
             items: List of (label, value) tuples for the distribution
             per_unit: Optional unit for compound measures (e.g., "WATTHOUR" for EUR/MWh)
             per_multiplier: Optional multiplier of per_unit (e.g., "MEGA" for EUR/MWh)
+            per_time_unit: Optional time basis of the values (e.g., "YEAR" for EUR/yr)
 
         Returns:
             Configured ESDL DistributionKPI with StringLabelDistribution containing
@@ -314,6 +318,8 @@ class EsdlKpiExporter(BaseExporter):
             kpi.quantityAndUnit.perUnit = self._get_unit_enum(per_unit)
         if per_multiplier:
             kpi.quantityAndUnit.perMultiplier = self._get_multiplier_enum(per_multiplier)
+        if per_time_unit:
+            kpi.quantityAndUnit.perTimeUnit = self._get_time_unit_enum(per_time_unit)
 
         # Create distribution
         kpi.distribution = esdl.StringLabelDistribution()
@@ -375,6 +381,23 @@ class EsdlKpiExporter(BaseExporter):
             return getattr(esdl.MultiplierEnum, multiplier_name)
         except AttributeError as e:
             raise ValueError(f"Invalid ESDL multiplier: {multiplier_name}") from e
+
+    def _get_time_unit_enum(self, time_unit_name: str) -> esdl.TimeUnitEnum:
+        """Convert string to ESDL TimeUnitEnum with error handling.
+
+        Args:
+            time_unit_name: String name of time unit (e.g., "YEAR")
+
+        Returns:
+            Corresponding ESDL TimeUnitEnum member
+
+        Raises:
+            ValueError: If time_unit_name is not a valid ESDL time unit
+        """
+        try:
+            return getattr(esdl.TimeUnitEnum, time_unit_name)
+        except AttributeError as e:
+            raise ValueError(f"Invalid ESDL time unit: {time_unit_name}") from e
 
     def _create_string_item(self, label: str, value: float) -> esdl.StringItem:
         """Create an ESDL StringItem for labeled distribution data.
