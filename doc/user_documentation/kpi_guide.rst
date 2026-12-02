@@ -41,19 +41,19 @@ KPI Summary
      - Project-specific
      - Undiscounted lifecycle cost; comparable to MESIDO optimizer output
    * - Consumption
-     - Joules
+     - Joules per year
      - Demand-driven
      - Demand verification
    * - Production
-     - Joules
+     - Joules per year
      - 1.05-1.15 × consumption
      - System sizing check
    * - Efficiency
-     - 0-1
+     - Ratio
      - 0.80-0.95
      - Distribution quality
    * - Demand
-     - Joules
+     - Joules per year
      - Demand-driven
      - Energy need verification
    * - Total Emissions
@@ -89,6 +89,8 @@ OPEX (Operating Expenditure)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Annual costs to run and maintain the system, in EUR/year. Includes maintenance, fuel, and electricity.
+
+Variable prices are applied to supplied heat or electricity used (per Wh, any prefix), or for gas heaters to gas volume used (per m3), depending on the asset. Consumers and some other assets, such as storage and pipes, get no cost from such a price; flat amounts still apply. See :doc:`kpi_reference` for the basis of each asset type and the supported cost units.
 
 .. code-block:: text
 
@@ -222,19 +224,19 @@ Energy KPIs
 Consumption and Production
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Total thermal energy consumed and produced, in Joules.
+Annual thermal energy consumed and produced, in Joules per year. Consumption is summed over consumers. Production is summed over producers, geothermal sources, gas heaters, electric boilers and air-to-water heat pumps (a ``HeatPump`` with exactly one ``OutPort``). Other conversion assets, such as water-to-water heat pumps and CHP, and storage are not counted as production.
 
-In a well-designed system, production should exceed consumption by 5-15% to account for distribution losses. If production is more than 15% above consumption, the system is likely oversized. If production barely exceeds or is below consumption, producers may be missing from the ESDL model.
+In a well-designed system, production should exceed consumption by 5-15% to account for distribution losses. If production is more than 15% above consumption, the system is likely oversized. If production barely exceeds or is below consumption, producers may be missing from the ESDL model, or heat comes from a source that is not counted as production (see `Efficiency`_).
 
 Demand
 ^^^^^^
 
-Total energy demand from all consumers in the system, in Joules. Demand represents what end users need, while consumption represents what the system actually delivers. In a well-calibrated model, demand and consumption should be close. A large gap between the two may indicate that some consumers are not being served or that the model's demand profiles need adjustment.
+Annual energy demand from all consumers in the system, in Joules per year. Demand represents what end users need, while consumption represents what the system actually delivers. In a well-calibrated model, demand and consumption should be close. A large gap between the two may indicate that some consumers are not being served or that the model's demand profiles need adjustment. For a consumer whose only series is ``heat_demand`` (delivered heat in simulator results), demand and consumption are read from the same series and are always equal, so no gap appears even when a request is not fully served.
 
 Efficiency
 ^^^^^^^^^^
 
-Ratio of energy consumed to energy produced (0 to 1):
+Efficiency is consumer consumption divided by counted production. It can exceed 1 when heat reaches consumers from a source that is not counted, such as the electricity of a water-to-water heat pump or net storage discharge. The Python result keeps the computed value; the ESDL export omits the efficiency KPI and logs a warning when it is above 1 (rounding tolerance 1e-9).
 
 .. code-block:: text
 
@@ -264,9 +266,12 @@ Total greenhouse gas emissions from system operation, in tonnes CO2e per year.
    Total_Emissions [t CO2e/yr] = Sum of asset emissions [kg] / 1000 [kg/t]
 
 Emission factors are read from the ESDL carrier definitions in **kg CO2e/GJ** (the standard
-ESDL unit) and converted to kg CO2e/J during loading. Only ``EnergyCarrier`` objects carry an
-emission attribute; heat network assets that use ``HeatCommodity`` carriers have no emission
-factor and contribute ``0.0`` to the total (a DEBUG message is logged for each such asset).
+ESDL unit) and converted to kg CO2e/J during loading. Only ``EnergyCarrier`` factors are read.
+An asset whose carrier is a ``HeatCommodity`` or another type contributes ``0.0`` to the total,
+even if that carrier has an ``emission`` value (a DEBUG message is logged for each such asset).
+Only the first port of an asset that has a carrier is read, so a heat port listed before a port
+with an ``EnergyCarrier`` gives ``0.0``. For a producer, geothermal source, consumer or
+conversion asset whose later ``EnergyCarrier`` has a non-zero factor, a WARNING is logged.
 The calculator multiplies directly by energy in Joules and converts kg to tonnes internally.
 Emission factors cover upstream emissions (fuel extraction and processing). Benchmarks for 100 households:
 
@@ -284,6 +289,8 @@ Emissions per unit of energy consumed, in kg CO2e/MWh. The denominator is total 
 .. code-block:: text
 
    Emissions_Intensity [kg CO2e/MWh] = (Total_Emissions [t CO2e] × 1000) / Total_Energy_Consumption [MWh]
+
+A consumer that reports only ``heat_demand`` is included in the denominator, but ``heat_demand`` adds no emissions to the total.
 
 Common values:
 
@@ -320,13 +327,14 @@ Each entry contains:
      - Annual fixed operational cost
    * - ``variable_operational_cost``
      - EUR/yr
-     - Annual variable operational cost (scales with energy use)
+     - Annual variable operational cost: a flat amount, or a price times the asset's annual
+       heat, electricity or gas use
    * - ``fixed_maintenance_cost``
      - EUR/yr
      - Annual fixed maintenance cost
    * - ``variable_maintenance_cost``
      - EUR/yr
-     - Annual variable maintenance cost (scales with energy use)
+     - Annual variable maintenance cost, calculated like the variable operational cost
    * - ``annualized_capex``
      - EUR/yr
      - CAPEX spread over the asset's technical lifetime using the annuity formula
@@ -341,10 +349,10 @@ Each entry contains:
      - Undiscounted total spend on this asset over the system lifetime
    * - ``lcoe``
      - EUR/MWh
-     - Cost per MWh produced by this asset; ``None`` for non-producing assets
+     - Cost per MWh produced by this asset; ``None`` for assets that do not count as production
 
 For full field semantics — including per-asset discount rate override, LCOE ``None``
-conditions, geothermal COP adjustment, and how system totals relate to per-asset values
+conditions, variable cost basis, geothermal COP adjustment, and how system totals relate to per-asset values
 — see the ``AssetFinancialResult`` docstring in the API reference.
 
 Comparing Designs
@@ -408,12 +416,12 @@ These defaults affect all calculations. Understanding them helps interpret resul
 Limitations
 -----------
 
-**Time series required:** Energy and emission KPIs depend entirely on time series data. Without it, consumption, production, and demand are returned as zero — there is no rated-capacity fallback. Missing or unrecognised time series keys are logged at DEBUG level; invalid time series (non-positive duration) are logged at WARNING level. For details on how to provide time series data, see :doc:`../getting_started`.
+**Time series required:** Energy and emission KPIs depend entirely on time series data. Without it, consumption, production, and demand are returned as zero — there is no rated-capacity fallback. For energy and emission KPIs, missing or unrecognised time series keys are logged at DEBUG level; invalid time series (non-positive duration) are logged at WARNING level. A non-zero variable price that cannot be applied to a time series is logged at WARNING level. For details on how to provide time series data, see :doc:`../getting_started`.
 
 **Efficiency approximation:** The efficiency calculation (Consumption / Production) does not account for pump losses, control system energy, or heat exchanger fouling. Real systems are typically 2-5% less efficient than calculated.
 
 **Static emission factors:** Emission factors are constant over the analysis period — they don't account for grid decarbonization over time. They also exclude embodied carbon in equipment manufacturing and installation.
 
-**Asset-level LCOE requires time series:** Per-asset LCOE is ``None`` for assets that do not produce energy (consumers, transport, storage, conversion) and for producing assets that have no time series data (energy would be zero, making LCOE undefined).
+**Asset-level LCOE requires time series:** Per-asset LCOE is ``None`` for assets that do not count as production (see `Consumption and Production`_) and for counted assets that have no time series data (energy would be zero, making LCOE undefined).
 
 **Area-level breakdowns not implemented:** KPIs are available at the system level and per individual asset only.

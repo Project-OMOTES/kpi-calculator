@@ -125,7 +125,7 @@ def main() -> None:
         logger.info("KPI calculation completed successfully")
         logger.info(f"Total CAPEX: {results['financials']['capex']['All']:.2f} EUR")
         logger.info(f"Total emissions: {results['emissions']['total']:.3f} tons CO2")
-        logger.info(f"Energy consumption: {results['energy']['consumption']:.0f} J")
+        logger.info(f"Energy consumption: {results['energy']['consumption']:.0f} J/yr")
 
         # Temporary: Print results until ESDL export is implemented
         print(json.dumps(results, indent=2))  # noqa: T201

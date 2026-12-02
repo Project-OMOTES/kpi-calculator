@@ -13,6 +13,9 @@ from .base_exporter import BaseExporter
 
 logger = logging.getLogger(__name__)
 
+# Highest efficiency written to ESDL: 1 plus a rounding tolerance.
+_MAX_EXPORTED_EFFICIENCY = 1 + 1e-9
+
 
 class EsdlKpiExporter(BaseExporter):
     """Export KPI calculation results to ESDL (Energy System Description Language) format.
@@ -24,8 +27,9 @@ class EsdlKpiExporter(BaseExporter):
     - File mode: Saves enhanced ESDL file to disk and returns success boolean
     - Data structure mode: Returns ESDL EnergySystem object with integrated KPIs
 
-    Note: This exporter only converts units. All KPI values must be pre-calculated by
-    the appropriate calculator classes.
+    Note: This exporter converts units, omits KPIs whose zero value means missing data,
+    and omits an efficiency above 1. All KPI values must be pre-calculated by the
+    appropriate calculator classes.
 
     .. note::
         This is an internal class, not part of the public API. Use
@@ -169,7 +173,14 @@ class EsdlKpiExporter(BaseExporter):
             items = [("CAPEX (total)", capex_all), ("OPEX (yearly)", opex_all)]
 
             kpi = self._create_distribution_kpi(
-                "High level cost breakdown [EUR]", "COST", "EURO", items
+                "High level cost breakdown [EUR]",
+                "COST",
+                "EURO",
+                items,
+                description=(
+                    "CAPEX (total) is a one-time investment in EUR. "
+                    "OPEX (yearly) is a cost per year in EUR."
+                ),
             )
             kpis.kpi.append(kpi)
 
@@ -234,11 +245,31 @@ class EsdlKpiExporter(BaseExporter):
             )
             kpis.kpi.append(kpi)
 
-        # Energy efficiency — omit when zero (means production data was unavailable)
-        if "efficiency" in energy_data and energy_data["efficiency"] != 0.0:
-            items = [("System Efficiency", energy_data["efficiency"])]
-            kpi = self._create_distribution_kpi("Energy efficiency [-]", "ENERGY", "NONE", items)
-            kpis.kpi.append(kpi)
+        self._add_efficiency_kpi(kpis, energy_data.get("efficiency", 0.0))
+
+    def _add_efficiency_kpi(self, kpis: esdl.KPIs, efficiency: float) -> None:
+        """Add the energy efficiency KPI to the ESDL KPIs container.
+
+        Nothing is added for zero, which means production data was unavailable. An
+        efficiency above ``_MAX_EXPORTED_EFFICIENCY`` is not exported and logs a warning.
+
+        Args:
+            kpis: ESDL KPIs container to add the KPI to
+            efficiency: Consumption divided by production
+        """
+        if efficiency == 0.0:
+            return
+        if efficiency > _MAX_EXPORTED_EFFICIENCY:
+            logger.warning(
+                "Energy efficiency KPI omitted from ESDL: efficiency %s is above 1. "
+                "Heat from a source not counted as production can make consumption "
+                "exceed production.",
+                efficiency,
+            )
+            return
+        items = [("System Efficiency", efficiency)]
+        kpi = self._create_distribution_kpi("Energy efficiency [-]", "ENERGY", "NONE", items)
+        kpis.kpi.append(kpi)
 
     def _add_emission_kpis(self, kpis: esdl.KPIs, emission_data: EmissionResults) -> None:
         """Add emission-related KPIs to the ESDL KPIs container.
@@ -284,6 +315,7 @@ class EsdlKpiExporter(BaseExporter):
         per_unit: str | None = None,
         per_multiplier: str | None = None,
         per_time_unit: str | None = None,
+        description: str | None = None,
     ) -> esdl.DistributionKPI:
         """Create an ESDL DistributionKPI element with labeled data points.
 
@@ -299,6 +331,7 @@ class EsdlKpiExporter(BaseExporter):
             per_unit: Optional unit for compound measures (e.g., "WATTHOUR" for EUR/MWh)
             per_multiplier: Optional multiplier of per_unit (e.g., "MEGA" for EUR/MWh)
             per_time_unit: Optional time basis of the values (e.g., "YEAR" for EUR/yr)
+            description: Optional free-text explanation of the KPI
 
         Returns:
             Configured ESDL DistributionKPI with StringLabelDistribution containing
@@ -307,6 +340,8 @@ class EsdlKpiExporter(BaseExporter):
         kpi = esdl.DistributionKPI()
         kpi.id = str(uuid.uuid4())
         kpi.name = name
+        if description:
+            kpi.description = description
 
         # Set quantity and unit
         kpi.quantityAndUnit = esdl.QuantityAndUnitType()

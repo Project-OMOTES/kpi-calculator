@@ -2,15 +2,8 @@
 import logging
 import warnings
 
-from ..adapters.common_model import Asset, AssetType, EnergySystem
-from ..common.constants import (
-    CONSUMPTION_FIELDS,
-    CONVERSION_FIELDS,
-    KG_TO_TONS,
-    PRODUCTION_FIELDS,
-    SECONDS_PER_YEAR,
-    TONS_TO_KG,
-)
+from ..adapters.common_model import EMISSION_SERIES_FIELDS, Asset, EnergySystem
+from ..common.constants import KG_TO_TONS, SECONDS_PER_YEAR, TONS_TO_KG
 
 logger = logging.getLogger(__name__)
 
@@ -126,14 +119,8 @@ class EmissionCalculator:
             return 0.0
 
         # Select the correct time series key for the asset
-        ts_options = {
-            AssetType.PRODUCER: PRODUCTION_FIELDS,
-            AssetType.GEOTHERMAL: PRODUCTION_FIELDS,
-            AssetType.CONSUMER: CONSUMPTION_FIELDS,
-            AssetType.CONVERSION: CONVERSION_FIELDS,
-        }
         ts_name = None
-        options: tuple[str, ...] = ts_options.get(asset.asset_type, ())
+        options: tuple[str, ...] = EMISSION_SERIES_FIELDS.get(asset.asset_type, ())
         for key in options:
             if key in asset.time_series:
                 ts_name = key

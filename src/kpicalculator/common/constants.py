@@ -20,15 +20,17 @@ DEFAULT_SYSTEM_LIFETIME_YEARS = 30.0
 DEFAULT_TECHNICAL_LIFETIME_YEARS = 40.0
 DEFAULT_DISCOUNT_RATE_PERCENT = 5.0
 
-# Cost unit conversion factors.
-# These convert ESDL cost units to EUR by accounting for the physical unit
-# in the denominator:
+# Cost unit conversion factors of the cost calculator.
+# This is not the list of supported ESDL cost units: the ESDL adapter converts
+# those first (adapters/esdl_cost_units.py).
+# Each factor accounts for the physical unit in the denominator:
 #   EUR/kW:  1 kW = 1000 W       → factor = 1/1000 = 0.001
 #   EUR/MW:  1 MW = 1e6 W        → factor = 1/1e6
 #   EUR/m:   already in metres   → factor = 1
 #   EUR/km:  1 km = 1000 m       → factor = 1/1000 = 0.001
 #   EUR/kWh: 1 kWh = 3.6e6 J    → factor = 1/3.6e6
 #   EUR/MWh: 1 MWh = 3.6e9 J    → factor = 1/3.6e9
+#   EUR/Nm3: gas_consumption is in normal m3 → factor = 1
 #   % OF CAPEX: percentage       → factor = 1/100 = 0.01
 # MappingProxyType makes this immutable at runtime — callers cannot accidentally
 # mutate the global constant.  Adapters copy it with dict() for local use.
@@ -40,6 +42,7 @@ COST_UNIT_FACTORS: MappingProxyType[str, float] = MappingProxyType(
         "EUR/km": 1.0 / 1_000,
         "EUR/kWh": 1.0 / 3_600_000,
         "EUR/MWh": 1.0 / 3_600_000_000,
+        "EUR/Nm3": 1.0,
         "% OF CAPEX": 1.0 / 100,
     }
 )
@@ -75,12 +78,15 @@ COMPOSITE_KEY_SEPARATOR = "|"
 # Each tuple defines the priority order in which field names are tried for
 # a given energy category. The calculators import these directly so there
 # is a single source of truth.
-CONSUMPTION_FIELDS: tuple[str, ...] = (
+EMISSION_CONSUMER_FIELDS: tuple[str, ...] = (
     "ThermalConsumption",
     "Consumption",
     "Energy",
     "heat_power_primary",  # HeatPump/HeatExchanger primary side (consumer of heat)
 )
+# heat_demand is simulator-core 0.9.1's delivered heat on consumers. It is not used to
+# select the series that consumer emissions are calculated from.
+CONSUMPTION_FIELDS: tuple[str, ...] = (*EMISSION_CONSUMER_FIELDS, "heat_demand")
 DEMAND_FIELDS: tuple[str, ...] = ("ThermalDemand", "Demand", "heat_demand")
 PRODUCTION_FIELDS: tuple[str, ...] = (
     "ThermalProduction",
@@ -89,12 +95,14 @@ PRODUCTION_FIELDS: tuple[str, ...] = (
     "Energy",
     "heat_power_secondary",  # HeatPump/HeatExchanger secondary side (producer of heat)
 )
-ELECTRICAL_CONSUMPTION_FIELDS: tuple[str, ...] = ("ElectricalConsumption",)
-CONVERSION_FIELDS: tuple[str, ...] = (
+ELECTRICAL_CONSUMPTION_FIELDS: tuple[str, ...] = (
     "ElectricalConsumption",
     "electricity_consumption",  # simulator-core field name (lowercase)
-    "ThermalProduction",
 )
+CONVERSION_FIELDS: tuple[str, ...] = (*ELECTRICAL_CONSUMPTION_FIELDS, "ThermalProduction")
+# Gas use in normal m3/s with efficiency already applied, as simulator-core 0.9.1 writes
+# it for gas heaters
+GAS_CONSUMPTION_FIELDS: tuple[str, ...] = ("gas_consumption",)
 
 # Union of all recognised field names — used to warn when a DataFrame column
 # will not contribute to any KPI calculation.
@@ -104,6 +112,7 @@ KNOWN_TIME_SERIES_FIELDS: frozenset[str] = frozenset(
     + PRODUCTION_FIELDS
     + ELECTRICAL_CONSUMPTION_FIELDS
     + CONVERSION_FIELDS
+    + GAS_CONSUMPTION_FIELDS
 )
 # Security-related ports to validate against
 DANGEROUS_PORTS = {22, 23, 80, 3389, 5985, 5986}  # SSH, Telnet, HTTP, RDP, WinRM

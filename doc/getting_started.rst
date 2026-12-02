@@ -76,7 +76,10 @@ The package supports three time series sources (DataFrames, InfluxDB profiles, a
 represents a time series field; the column name must match a field name recognised by the KPI
 calculators (``ThermalConsumption``, ``ThermalProduction``, ``ThermalDemand``, ``Consumption``,
 ``Production``, ``Demand``, ``ElectricalConsumption``, ``Energy``, or ``heat_demand``).
-The simulator-specific column ``heat_supplied`` is also recognised on producer assets.
+The simulator-specific columns ``heat_supplied`` (supplied heat), ``electricity_consumption``,
+``heat_power_primary``, ``heat_power_secondary`` and ``gas_consumption`` are also recognised. Which names are used depends on the asset type; see
+:doc:`user_documentation/kpi_reference`. Values are power in W, except ``gas_consumption``, which is gas use in
+normal m3/s with the heater efficiency already applied.
 Unrecognised column names are stored but will not contribute to any KPI — a warning is logged
 in that case:
 
@@ -188,7 +191,11 @@ embed the results into the output ESDL string:
    output_esdl_with_kpis = manager.build_esdl_string_with_kpis(output_esdl, results)
 
 The simulator produces columns named ``heat_demand`` and ``heat_supplied``. These are
-recognised directly by the energy and emission calculators — no column renaming is needed.
+recognised directly, with no column renaming: ``heat_demand`` counts as consumption and
+demand, and ``heat_supplied`` as production for assets that count as production.
+``heat_demand`` adds no CO2 to total emissions, although it counts in the consumption that
+emissions intensity is divided by. See
+:doc:`user_documentation/kpi_reference` for the keys each calculator uses.
 
 .. _results-structure:
 
@@ -209,7 +216,7 @@ Results Structure
            "tco": 1400000,
        },
        "energy": {
-           "consumption": 1e10,   # Joules
+           "consumption": 1e10,   # Joules per year
            "production": 1.1e10,
            "demand": 9.5e9,
            "efficiency": 0.91,
@@ -225,7 +232,7 @@ Results Structure
    }
 
 - **Financials**: Top-level category for all monetary KPIs. This includes cost breakdowns such as CAPEX and OPEX by asset category (Production, Transport, Storage, Conversion, Consumption, and All), as well as derived financial indicators (NPV, LCOE, EAC, TCO). All values are sums over assets.
-- **Energy**: System-wide totals in Joules. Efficiency is the ratio of consumption to production (0 to 1).
+- **Energy**: System-wide totals in Joules per year. Efficiency is the ratio of consumption to production; it can exceed 1, see :doc:`user_documentation/kpi_guide`.
 - **Emissions**: Total CO2-equivalent emissions in tonnes and emissions intensity in kg CO2e per MWh of energy consumed.
 - **Asset financials**: Per-asset breakdown of all financial KPIs, keyed by asset ID. For field definitions and interpretation, see :ref:`per-asset-financial-kpis` in the KPI Guide.
 

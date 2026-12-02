@@ -19,9 +19,33 @@ from ..exceptions import SecurityError, ValidationError
 from ..security.credential_manager import CredentialManager
 from ..security.input_validator import InputValidator
 from .base_adapter import BaseAdapter, ValidationResult
-from .common_model import Asset, AssetType, EnergySystem, TimeSeries
+from .common_model import (
+    EMISSION_SERIES_FIELDS,
+    Asset,
+    AssetType,
+    ConversionKind,
+    EnergySystem,
+    TimeSeries,
+)
 from .database_time_series_loader import DatabaseTimeSeriesLoader
+from .esdl_cost_units import CostKind, convert_cost
 from .time_series_manager import TimeSeriesManager
+
+# costInformation fields that are reported but not added to any cost
+_COMBINED_COST_FIELDS: tuple[str, ...] = (
+    "fixedOperationalAndMaintenanceCosts",
+    "variableOperationalAndMaintenanceCosts",
+)
+
+
+def _get_nonzero_cost(
+    cost_info: esdl.CostInformation, esdl_field: str
+) -> esdl.GenericProfile | None:
+    """Return the cost element of a costInformation field if it has a non-zero value."""
+    cost_element = getattr(cost_info, esdl_field, None)
+    if cost_element and getattr(cost_element, "value", None):
+        return cost_element
+    return None
 
 
 class EsdlAdapter(BaseAdapter):
@@ -384,6 +408,7 @@ class EsdlAdapter(BaseAdapter):
             "technical_lifetime": self._get_tech_lifetime(esdl_element),
             "aggregation_count": self._get_aggregation_count(esdl_element),
             "emission_factor": self._get_emission_factor(esdl_element),
+            "conversion_kind": self._get_conversion_kind(esdl_element),
         }
 
         # Extract costs from ESDL costInformation (production)
@@ -462,6 +487,31 @@ class EsdlAdapter(BaseAdapter):
             return AssetType.TRANSPORT
         return None
 
+    def _get_conversion_kind(self, esdl_element: esdl.Asset) -> ConversionKind | None:
+        """Get the conversion kind of an ESDL element.
+
+        A heat pump with exactly one OutPort is classified as air-to-water. Only
+        OutPorts are counted, so additional InPorts do not change the classification.
+
+        Args:
+            esdl_element: ESDL element
+
+        Returns:
+            ConversionKind enum value, or None for elements without one
+        """
+        if isinstance(esdl_element, esdl.GasHeater):
+            return ConversionKind.GAS_HEATER
+        if isinstance(esdl_element, esdl.ElectricBoiler):
+            return ConversionKind.ELECTRIC_BOILER
+        if isinstance(esdl_element, esdl.HeatPump):
+            out_ports = sum(isinstance(port, esdl.OutPort) for port in esdl_element.port)
+            if out_ports == 1:
+                return ConversionKind.AIR_WATER_HEAT_PUMP
+            return ConversionKind.HEAT_PUMP
+        if isinstance(esdl_element, esdl.CHP):
+            return ConversionKind.CHP
+        return None
+
     def _get_length(self, esdl_element: esdl.Asset) -> float:
         """Get the length of an ESDL element.
 
@@ -485,9 +535,8 @@ class EsdlAdapter(BaseAdapter):
             Power in watts or 0.0 if not applicable
         """
         if isinstance(esdl_element, esdl.Producer | esdl.Consumer | esdl.Conversion):
-            if esdl_element.power is None:
-                return 0.0
-            return float(esdl_element.power)
+            # pyESDL 26.10.4: HybridHeatPump and ProductionPlant have no power attribute
+            return float(getattr(esdl_element, "power", None) or 0.0)
         return 0.0
 
     def _get_cop(self, esdl_element: esdl.Asset) -> float:
@@ -505,6 +554,37 @@ class EsdlAdapter(BaseAdapter):
             return float(esdl_element.COP)
         return 0.0
 
+    def _get_cost_length(self, esdl_element: esdl.Asset) -> float:
+        """Get the length that costs per metre are sized by.
+
+        Args:
+            esdl_element: ESDL element
+
+        Returns:
+            Length in meters of a pipe or electricity cable, otherwise 0.0
+        """
+        if isinstance(esdl_element, esdl.ElectricityCable):
+            return float(esdl_element.length or 0.0)
+        return self._get_length(esdl_element)
+
+    def _get_cost_power(self, esdl_element: esdl.Asset) -> float:
+        """Get the power that costs per watt are sized by.
+
+        An ATES is sized by ``maxDischargeRate``, with no fallback to another
+        attribute, and a heat exchanger by ``capacity``.
+
+        Args:
+            esdl_element: ESDL element
+
+        Returns:
+            Power in watts, or 0.0 if not set or not applicable
+        """
+        if isinstance(esdl_element, esdl.ATES):
+            return float(esdl_element.maxDischargeRate or 0.0)
+        if isinstance(esdl_element, esdl.HeatExchange):
+            return float(esdl_element.capacity or 0.0)
+        return self._get_power(esdl_element)
+
     def _get_volume(self, esdl_element: esdl.Asset) -> float:
         """Get the volume of an ESDL element.
 
@@ -515,9 +595,8 @@ class EsdlAdapter(BaseAdapter):
             Volume in cubic meters or 0.0 if not applicable
         """
         if isinstance(esdl_element, esdl.Storage):
-            if esdl_element.volume is None:
-                return 0.0
-            return float(esdl_element.volume)
+            # pyESDL 26.10.4: Battery has no volume attribute
+            return float(getattr(esdl_element, "volume", None) or 0.0)
         return 0.0
 
     def _get_tech_lifetime(self, esdl_element: esdl.Asset) -> float:
@@ -552,18 +631,20 @@ class EsdlAdapter(BaseAdapter):
     def _get_emission_factor(self, esdl_element: esdl.Asset) -> float:
         """Get the emission factor of an ESDL element.
 
-        Reads the emission factor from the first port whose carrier is an ``EnergyCarrier``.
-        If the carrier is any other type (e.g. ``HeatCommodity``, which has no ``.emission``
-        attribute), the factor is treated as ``0.0`` and a DEBUG message is logged — the asset
-        will not contribute to total emissions. This is the expected behavior for heat network
-        assets that use heat commodities.
+        Only the first port that has a carrier is read. If that carrier is an
+        ``EnergyCarrier``, its emission factor is returned. Any other carrier type
+        (``HeatCommodity`` and the other ``Commodity`` types, whose ``emission``
+        attribute is not read) gives ``0.0`` and a DEBUG message. For a producer,
+        geothermal source, consumer or conversion asset a WARNING is also logged when
+        a later port has an ``EnergyCarrier`` with a non-zero factor.
 
         Args:
             esdl_element: ESDL element
 
         Returns:
             Emission factor in kg/J (converted from ESDL kg/GJ via division by 1e9),
-            or 0.0 if no ``EnergyCarrier`` port is found.
+            or 0.0 if the first carrier is not an ``EnergyCarrier`` or no port has a
+            carrier.
         """
         # Uses ESDL carrier emission factors (in kg/GJ)
         # Converts to kg/J for use in emission calculations
@@ -573,7 +654,6 @@ class EsdlAdapter(BaseAdapter):
             if port.carrier is not None:
                 if isinstance(port.carrier, esdl.EnergyCarrier):
                     return float(port.carrier.emission) / 1e9  # kg/GJ → kg/J
-                # HeatCommodity and other carrier types have no .emission attribute.
                 # Treat as zero-emission with a debug log so callers can detect the gap.
                 self.logger.debug(
                     "Carrier '%s' on asset '%s' is not an EnergyCarrier (type: %s). "
@@ -582,14 +662,38 @@ class EsdlAdapter(BaseAdapter):
                     esdl_element.name,
                     type(port.carrier).__name__,
                 )
+                self._warn_unused_emitting_carrier(esdl_element)
                 return 0.0
         return 0.0
+
+    def _warn_unused_emitting_carrier(self, esdl_element: esdl.Asset) -> None:
+        """Warn when port order hides an emitting carrier of an asset with emissions.
+
+        Called when the asset's first carrier is not an ``EnergyCarrier``, so any
+        ``EnergyCarrier`` found here is on a later port.
+        """
+        if self._get_asset_type(esdl_element) not in EMISSION_SERIES_FIELDS:
+            return
+        for port in esdl_element.port:
+            carrier = port.carrier
+            if isinstance(carrier, esdl.EnergyCarrier) and carrier.emission:
+                self.logger.warning(
+                    "Emission factor of asset '%s' is 0.0 because its first carrier is "
+                    "not an EnergyCarrier. The non-zero emission factor of carrier '%s' "
+                    "on a later port is not used.",
+                    esdl_element.name,
+                    carrier.name,
+                )
+                return
 
     def _extract_costs_from_esdl(self, esdl_asset: esdl.Asset) -> dict[str, float | str | None]:
         """Extract cost information from ESDL costInformation element.
 
         Uses standard PyEcore attribute access to extract cost data from ESDL schema.
-        Handles diverse unit patterns via _convert_cost_value().
+        Units are converted by ``esdl_cost_units.convert_cost``. A cost with a unit
+        that cannot be converted is left out of the returned dict and logged as a
+        WARNING. The combined operational-and-maintenance fields are not added to any
+        cost.
 
         Args:
             esdl_asset: ESDL asset element
@@ -629,251 +733,83 @@ class EsdlAdapter(BaseAdapter):
                     )
                 costs["discount_rate"] = raw_rate
 
-        # Mapping of ESDL cost fields to asset dict keys
+        # Mapping of ESDL cost fields to cost kind and asset dict key
         cost_mappings = {
-            "investmentCosts": ("investment_cost", "investment_cost_unit"),
-            "installationCosts": ("installation_cost", "installation_cost_unit"),
-            "fixedOperationalCosts": ("fixed_operational_cost", "fixed_operational_cost_unit"),
-            "variableOperationalCosts": (
-                "variable_operational_cost",
-                "variable_operational_cost_unit",
-            ),
-            "fixedMaintenanceCosts": ("fixed_maintenance_cost", "fixed_maintenance_cost_unit"),
-            "variableMaintenanceCosts": (
-                "variable_maintenance_cost",
-                "variable_maintenance_cost_unit",
-            ),
+            "investmentCosts": (CostKind.INVESTMENT, "investment_cost"),
+            "installationCosts": (CostKind.INSTALLATION, "installation_cost"),
+            "fixedOperationalCosts": (CostKind.FIXED, "fixed_operational_cost"),
+            "variableOperationalCosts": (CostKind.VARIABLE, "variable_operational_cost"),
+            "fixedMaintenanceCosts": (CostKind.FIXED, "fixed_maintenance_cost"),
+            "variableMaintenanceCosts": (CostKind.VARIABLE, "variable_maintenance_cost"),
         }
 
         # Extract each cost type
-        for esdl_field, (cost_key, unit_key) in cost_mappings.items():
-            if hasattr(cost_info, esdl_field):
-                cost_element = getattr(cost_info, esdl_field)
-                if cost_element and hasattr(cost_element, "value") and cost_element.value:
-                    # Extract unit specification
-                    unit_spec = None
-                    if hasattr(cost_element, "profileQuantityAndUnit"):
-                        unit_spec = cost_element.profileQuantityAndUnit
+        for esdl_field, (kind, cost_key) in cost_mappings.items():
+            cost_element = _get_nonzero_cost(cost_info, esdl_field)
+            if cost_element is not None:
+                converted = self._convert_cost(esdl_asset, esdl_field, cost_element, kind)
+                if converted is not None:
+                    costs[cost_key], costs[f"{cost_key}_unit"] = converted
 
-                    # Convert cost value based on units
-                    converted_value = self._convert_cost_value(
-                        cost_element.value, unit_spec, esdl_asset
-                    )
-
-                    if converted_value is not None:
-                        costs[cost_key] = converted_value
-                        # Determine appropriate unit based on conversion type
-                        if unit_spec:
-                            costs[unit_key] = self._get_converted_unit(unit_spec)
-                        else:
-                            costs[unit_key] = "EUR"
-
+        self._warn_combined_cost_fields(esdl_asset, cost_info)
         return costs
 
-    def _convert_cost_value(
+    def _convert_cost(
         self,
-        value: float,
-        unit_spec: esdl.QuantityAndUnitType | None,
         esdl_asset: esdl.Asset,
-    ) -> float | None:
-        """Convert cost value based on ESDL unit specification.
-
-        Delegates conversion to specialized helper methods for each unit type.
-        Supports: EUR/m, EUR/kW, EUR/MW, EUR/kWh, EUR/MWh, %, EUR/yr, EUR
+        esdl_field: str,
+        cost_element: esdl.GenericProfile,
+        kind: CostKind,
+    ) -> tuple[float, str] | None:
+        """Convert one cost of an asset and log what is rejected or ignored.
 
         Args:
-            value: Cost value from ESDL
-            unit_spec: QuantityAndUnitType with unit specifications
-            esdl_asset: Asset for context (length, power, etc.)
+            esdl_asset: Asset that the cost belongs to
+            esdl_field: Name of the costInformation field, used in warnings
+            cost_element: Cost element with a non-zero value
+            kind: Kind of the cost
 
         Returns:
-            Converted cost value in EUR, or None if conversion fails
+            The converted value and its unit, or None when the cost is rejected
         """
-        try:
-            if not unit_spec:
-                return float(value)
-
-            unit = getattr(unit_spec, "unit", None)
-            per_unit = getattr(unit_spec, "perUnit", None)
-            per_multiplier = getattr(unit_spec, "perMultiplier", None)
-
-            if self._is_percent_unit(unit):
-                return self._convert_percent_value(value)
-
-            if self._is_length_unit(per_unit):
-                return self._convert_length_value(value, esdl_asset)
-
-            if self._is_power_unit(per_unit):
-                return self._convert_power_value(value, per_multiplier, esdl_asset)
-
-            if self._is_energy_unit(per_unit):
-                return self._convert_energy_value(value)
-
-            if self._is_annual_unit(unit_spec):
-                return self._convert_annual_value(value)
-
-            return float(value)
-
-        except (AttributeError, ValueError, TypeError) as e:
-            self.logger.warning(f"Could not convert cost value for asset {esdl_asset.id}: {e}")
-            return None
-
-    def _is_percent_unit(self, unit: esdl.UnitEnum | None) -> bool:
-        """Check if unit is percentage."""
-        return bool(unit and hasattr(unit, "name") and unit.name == "PERCENT")
-
-    def _convert_percent_value(self, value: float) -> float:
-        """Convert percentage value (stored as-is for now)."""
-        # TODO: Calculate actual cost based on investment percentage
-        return float(value)
-
-    def _is_length_unit(self, per_unit: esdl.UnitEnum | None) -> bool:
-        """Check if unit is length-based (EUR/m)."""
-        return bool(per_unit and hasattr(per_unit, "name") and per_unit.name == "METRE")
-
-    def _convert_length_value(self, value: float, esdl_asset: esdl.Asset) -> float:
-        """Convert EUR/m to total EUR by multiplying by asset length."""
-        length = self._get_length(esdl_asset)
-        if length > 0:
-            return float(value * length)
-        return float(value)
-
-    def _is_power_unit(self, per_unit: esdl.UnitEnum | None) -> bool:
-        """Check if unit is power-based (EUR/kW, EUR/MW)."""
-        return bool(per_unit and hasattr(per_unit, "name") and per_unit.name == "WATT")
-
-    def _convert_power_value(
-        self, value: float, per_multiplier: esdl.MultiplierEnum | None, esdl_asset: esdl.Asset
-    ) -> float:
-        """Convert EUR/kW or EUR/MW to total EUR by multiplying by asset power."""
-        power = self._get_power(esdl_asset)
-        if power > 0:
-            multiplier = self._get_multiplier_value(per_multiplier)
-            power_in_specified_unit = power / multiplier
-            return float(value * power_in_specified_unit)
-        return float(value)
-
-    def _is_energy_unit(self, per_unit: esdl.UnitEnum | None) -> bool:
-        """Check if unit is energy-based (EUR/kWh, EUR/MWh)."""
-        return bool(per_unit and hasattr(per_unit, "name") and per_unit.name == "WATTHOUR")
-
-    def _convert_energy_value(self, value: float) -> float:
-        """Convert energy-based unit cost (stored as-is, applied to time series)."""
-        return float(value)
-
-    def _is_annual_unit(self, unit_spec: esdl.QuantityAndUnitType) -> bool:
-        """Check if unit is annual (EUR/yr)."""
-        return (
-            hasattr(unit_spec, "perTimeUnit")
-            and unit_spec.perTimeUnit
-            and hasattr(unit_spec.perTimeUnit, "name")
-            and unit_spec.perTimeUnit.name == "YEAR"
+        conversion = convert_cost(
+            cost_element.value,
+            getattr(cost_element, "profileQuantityAndUnit", None),
+            kind,
+            length=self._get_cost_length(esdl_asset),
+            power=self._get_cost_power(esdl_asset),
+            volume=self._get_volume(esdl_asset),
         )
+        if conversion.rejection:
+            self.logger.warning(
+                "Cost in %s of asset '%s' ignored: %s.",
+                esdl_field,
+                esdl_asset.name,
+                conversion.rejection,
+            )
+            return None
+        if conversion.ignored_per_multiplier:
+            self.logger.warning(
+                "Cost in %s of asset '%s' has perMultiplier %s without a perUnit. "
+                "The perMultiplier is ignored.",
+                esdl_field,
+                esdl_asset.name,
+                conversion.ignored_per_multiplier,
+            )
+        return conversion.value, conversion.unit
 
-    def _convert_annual_value(self, value: float) -> float:
-        """Convert annual cost value (already in EUR/yr)."""
-        return float(value)
-
-    def _get_multiplier_value(self, multiplier: esdl.MultiplierEnum | None) -> float:
-        """Convert ESDL multiplier enum to numeric value.
-
-        Args:
-            multiplier: ESDL multiplier enum (KILO, MEGA, etc.)
-
-        Returns:
-            Numeric multiplier value
-        """
-        if not multiplier or not hasattr(multiplier, "name"):
-            return 1.0
-
-        multiplier_map = {
-            "KILO": 1000.0,
-            "MEGA": 1000000.0,
-            "GIGA": 1000000000.0,
-            "MILLI": 0.001,
-            "MICRO": 0.000001,
-        }
-
-        return multiplier_map.get(multiplier.name, 1.0)
-
-    def _get_converted_unit(self, unit_spec: esdl.QuantityAndUnitType) -> str:
-        """Get the appropriate unit string after cost conversion.
-
-        Returns ESDL-compliant unit strings that match the cost calculator's expectations.
-        Handles all edge cases including None values and missing attributes.
-
-        Args:
-            unit_spec: ESDL QuantityAndUnitType
-
-        Returns:
-            Unit string for the converted cost value
-        """
-        try:
-            unit = getattr(unit_spec, "unit", None)
-            per_unit = getattr(unit_spec, "perUnit", None)
-
-            # Percentage costs: keep as % OF CAPEX for cost calculator
-            if self._is_percent_unit(unit):
-                return "% OF CAPEX"
-
-            # Energy-based costs: keep original unit for time series calculation
-            if self._is_energy_unit(per_unit):
-                per_multiplier = getattr(unit_spec, "perMultiplier", None)
-                if per_multiplier and hasattr(per_multiplier, "name"):
-                    if per_multiplier.name == "KILO":
-                        return "EUR/kWh"
-                    if per_multiplier.name == "MEGA":
-                        return "EUR/MWh"
-                return "EUR/kWh"
-
-            # Annual costs: keep as EUR/yr
-            if self._is_annual_unit(unit_spec):
-                return "EUR/yr"
-
-            # Length/power-based costs: converted to total EUR
-            if self._is_length_unit(per_unit) or self._is_power_unit(per_unit):
-                return "EUR"
-
-            # Default: EUR
-            return "EUR"
-        except AttributeError, TypeError:
-            # Handle any edge cases with missing attributes gracefully
-            return "EUR"
-
-    def _extract_unit_string(self, unit_spec: esdl.QuantityAndUnitType) -> str:
-        """Extract human-readable unit string from QuantityAndUnitType.
-
-        Args:
-            unit_spec: ESDL QuantityAndUnitType
-
-        Returns:
-            Human-readable unit string (e.g., "EUR/m", "EUR/kW")
-        """
-        try:
-            parts = ["EUR"]
-
-            # Add perUnit if present and has a meaningful name (not NONE)
-            if hasattr(unit_spec, "perUnit") and unit_spec.perUnit:
-                per_unit = unit_spec.perUnit
-                if hasattr(per_unit, "name") and per_unit.name and per_unit.name != "NONE":
-                    unit_name = per_unit.name
-                    # Add per_multiplier if present and has a meaningful name (not NONE)
-                    if hasattr(unit_spec, "perMultiplier") and unit_spec.perMultiplier:
-                        per_mult = unit_spec.perMultiplier
-                        if hasattr(per_mult, "name") and per_mult.name and per_mult.name != "NONE":
-                            unit_name = f"{per_mult.name.lower()}{unit_name.lower()}"
-                    parts.append(unit_name.lower())
-
-            # Add perTimeUnit if present and has a meaningful name (not NONE)
-            if hasattr(unit_spec, "perTimeUnit") and unit_spec.perTimeUnit:
-                per_time = unit_spec.perTimeUnit
-                if hasattr(per_time, "name") and per_time.name and per_time.name != "NONE":
-                    parts.append(per_time.name.lower())
-
-            return "/".join(parts)
-
-        except AttributeError, TypeError:
-            return "EUR"
+    def _warn_combined_cost_fields(
+        self, esdl_asset: esdl.Asset, cost_info: esdl.CostInformation
+    ) -> None:
+        """Warn about non-zero combined operational-and-maintenance costs."""
+        for esdl_field in _COMBINED_COST_FIELDS:
+            if _get_nonzero_cost(cost_info, esdl_field) is not None:
+                self.logger.warning(
+                    "Cost in %s of asset '%s' is not included. Only the separate "
+                    "operational and maintenance cost fields are added.",
+                    esdl_field,
+                    esdl_asset.name,
+                )
 
     def _log_session_summary(self) -> None:
         """Log summary of session warnings to provide context without spam."""

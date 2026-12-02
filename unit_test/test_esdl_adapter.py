@@ -410,6 +410,157 @@ class TestGetAssetType(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# Conversion asset classification
+# ---------------------------------------------------------------------------
+
+# (asset id, ESDL type, number of InPorts, number of OutPorts)
+_CONVERSION_ASSETS = [
+    ("gas-heater", "GasHeater", 2, 1),
+    ("electric-boiler", "ElectricBoiler", 1, 1),
+    ("air-water-heat-pump", "HeatPump", 2, 1),
+    ("water-water-heat-pump", "HeatPump", 2, 2),
+    ("one-in-two-out-heat-pump", "HeatPump", 1, 2),
+    ("chp", "CHP", 1, 1),
+    ("electrolyzer", "Electrolyzer", 1, 1),
+    ("heat-exchanger", "HeatExchange", 2, 2),
+]
+
+
+def _conversion_esdl_string() -> str:
+    """Build an ESDL string holding the assets in ``_CONVERSION_ASSETS``."""
+    assets = []
+    for asset_id, esdl_type, in_ports, out_ports in _CONVERSION_ASSETS:
+        ports = [("InPort", n) for n in range(in_ports)]
+        ports += [("OutPort", n) for n in range(out_ports)]
+        port_xml = "".join(
+            f'<port xsi:type="esdl:{kind}" id="{asset_id}-{kind}-{n}" name="{kind}{n}"/>'
+            for kind, n in ports
+        )
+        assets.append(
+            f'<asset xsi:type="esdl:{esdl_type}" id="{asset_id}" name="{asset_id}">'
+            f"{port_xml}</asset>"
+        )
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<esdl:EnergySystem xmlns:esdl="http://www.tno.nl/esdl" '
+        'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="es" name="Conversions">'
+        '<instance id="instance"><area id="area">'
+        f"{''.join(assets)}"
+        "</area></instance></esdl:EnergySystem>"
+    )
+
+
+class TestConversionClassification(unittest.TestCase):
+    """Production and variable cost classification of conversion assets and a heat exchanger."""
+
+    def test_loaded_assets_get_kind_production_flag_and_cost_basis(self) -> None:
+        """A heat pump is air-to-water only with exactly one OutPort.
+
+        Gas heaters, electric boilers and air-to-water heat pumps count as
+        production, so three of the eight 100 kW supplied-heat series add up.
+        """
+        # Arrange
+        import pandas as pd
+
+        from kpicalculator.adapters.common_model import ConversionKind, CostBasis
+        from kpicalculator.adapters.esdl_adapter import EsdlAdapter
+        from kpicalculator.calculators.energy_calculator import EnergyCalculator
+
+        index = pd.date_range("2024-01-01", periods=24, freq="h")
+        dataframes = {
+            asset_id: pd.DataFrame({"heat_supplied": [100_000.0] * 24}, index=index)
+            for asset_id, *_ in _CONVERSION_ASSETS
+        }
+        expected = {
+            "gas-heater": (ConversionKind.GAS_HEATER, True, CostBasis.GAS_VOLUME),
+            "electric-boiler": (ConversionKind.ELECTRIC_BOILER, True, CostBasis.ELECTRICITY),
+            "air-water-heat-pump": (
+                ConversionKind.AIR_WATER_HEAT_PUMP,
+                True,
+                CostBasis.ELECTRICITY,
+            ),
+            "water-water-heat-pump": (ConversionKind.HEAT_PUMP, False, CostBasis.ELECTRICITY),
+            "one-in-two-out-heat-pump": (ConversionKind.HEAT_PUMP, False, CostBasis.ELECTRICITY),
+            "chp": (ConversionKind.CHP, False, CostBasis.SUPPLIED_HEAT),
+            "electrolyzer": (None, False, CostBasis.NONE),
+            "heat-exchanger": (None, False, CostBasis.NONE),
+        }
+
+        # Act
+        system = EsdlAdapter().load_from_string(
+            _conversion_esdl_string(), timeseries_dataframes=dataframes
+        )
+        production = EnergyCalculator(system).get_total_energy_production_per_year()
+
+        # Assert
+        actual = {
+            asset.id: (asset.conversion_kind, asset.counts_as_production, asset.cost_basis)
+            for asset in system.assets
+        }
+        self.assertEqual(actual, expected)
+        # 100 kW constant power is 876 MWh per year; 1 MWh = 3.6e9 J
+        self.assertAlmostEqual(production, 3 * 876.0 * 3.6e9, delta=1.0)
+
+
+# ---------------------------------------------------------------------------
+# Emission factor and carrier port order
+# ---------------------------------------------------------------------------
+
+
+class TestEmissionFactorPortOrder(unittest.TestCase):
+    """The factor comes from the first carrier; a hidden emitting carrier is reported."""
+
+    def test_factor_and_warning_per_port_order(self) -> None:
+        from esdl import esdl
+
+        from kpicalculator.adapters.esdl_adapter import EsdlAdapter
+
+        heat = esdl.HeatCommodity(id="heat", name="heat")
+        gas = esdl.EnergyCarrier(id="gas", name="natural gas", emission=56.0)
+        green = esdl.EnergyCarrier(id="green", name="green gas", emission=0.0)
+        # label, asset class, carriers in port order, expected factor in kg/J, warns
+        cases = [
+            ("producer", esdl.GenericProducer, [heat, gas], 0.0, True),
+            ("geothermal", esdl.GeothermalSource, [heat, gas], 0.0, True),
+            ("consumer", esdl.GenericConsumer, [heat, gas], 0.0, True),
+            ("conversion", esdl.GasHeater, [None, heat, heat, gas], 0.0, True),
+            ("gas first", esdl.GasHeater, [gas, heat], 56.0e-9, False),
+            ("later carrier without emission", esdl.GasHeater, [heat, green], 0.0, False),
+            ("storage", esdl.HeatStorage, [heat, gas], 0.0, False),
+        ]
+        logger = "kpicalculator.adapters.esdl_adapter"
+        adapter = EsdlAdapter()
+
+        for label, asset_class, carriers, expected_factor, warns in cases:
+            with self.subTest(label):
+                asset = asset_class(id=label, name=label)
+                for number, carrier in enumerate(carriers):
+                    port = esdl.InPort(id=f"{label}-{number}")
+                    if carrier is not None:
+                        port.carrier = carrier
+                    asset.port.append(port)
+                context = (
+                    self.assertLogs(logger, level="WARNING")
+                    if warns
+                    else self.assertNoLogs(logger, level="WARNING")
+                )
+
+                with context as cm:
+                    factor = adapter._get_emission_factor(asset)
+
+                self.assertAlmostEqual(factor, expected_factor, delta=1e-15)
+                if warns:
+                    self.assertEqual(
+                        [record.getMessage() for record in cm.records],
+                        [
+                            f"Emission factor of asset '{label}' is 0.0 because its first "
+                            "carrier is not an EnergyCarrier. The non-zero emission factor "
+                            "of carrier 'natural gas' on a later port is not used."
+                        ],
+                    )
+
+
+# ---------------------------------------------------------------------------
 # Medium value: legacy time series warning deduplication
 # ---------------------------------------------------------------------------
 

@@ -1,20 +1,44 @@
 # src/kpicalculator/calculators/financial_calculator.py
 import logging
 import math
-from typing import TypedDict
+from typing import NamedTuple, TypedDict
 
-from ..adapters.common_model import Asset, AssetType, EnergySystem
+from ..adapters.common_model import Asset, AssetType, CostBasis, EnergySystem
 from ..common.constants import (
     DEFAULT_DISCOUNT_RATE_PERCENT,
+    ELECTRICAL_CONSUMPTION_FIELDS,
+    GAS_CONSUMPTION_FIELDS,
     PERCENTAGE_TO_DECIMAL,
-    SECONDS_PER_YEAR,
+    PRODUCTION_FIELDS,
 )
 from ..exceptions import CalculationError
+from .annual_energy import annualized_total, first_matching_field
 
 logger = logging.getLogger(__name__)
 
-# Asset types that produce energy — used for per-asset LCOE eligibility.
-PRODUCER_ASSET_TYPES = frozenset({AssetType.PRODUCER, AssetType.GEOTHERMAL})
+
+class _SeriesPricing(NamedTuple):
+    """How a time-series price is applied for one cost basis."""
+
+    fields: tuple[str, ...]  # time series searched, in priority order
+    price_units: tuple[str, ...]  # price units that fit the series
+
+
+_ENERGY_PRICE_UNITS: tuple[str, ...] = ("EUR/kWh", "EUR/MWh")
+
+# CostBasis.NONE has no entry.
+_SERIES_PRICING: dict[CostBasis, _SeriesPricing] = {
+    CostBasis.SUPPLIED_HEAT: _SeriesPricing(PRODUCTION_FIELDS, _ENERGY_PRICE_UNITS),
+    CostBasis.ELECTRICITY: _SeriesPricing(ELECTRICAL_CONSUMPTION_FIELDS, _ENERGY_PRICE_UNITS),
+    CostBasis.GAS_VOLUME: _SeriesPricing(GAS_CONSUMPTION_FIELDS, ("EUR/Nm3",)),
+}
+
+# Variable cost units that are used as they are, without a time series
+_FLAT_VARIABLE_UNITS: tuple[str, ...] = ("EUR", "EUR/yr")
+
+_VARIABLE_COST_UNITS: tuple[str, ...] = _FLAT_VARIABLE_UNITS + tuple(
+    dict.fromkeys(unit for pricing in _SERIES_PRICING.values() for unit in pricing.price_units)
+)
 
 # Single taxonomy used by all category-based methods.
 _CATEGORY_MAPPING: dict[str, list[AssetType]] = {
@@ -37,10 +61,16 @@ class AssetFinancialResult(TypedDict):
     ``costInformation.discountRate`` in the ESDL when present; otherwise the
     system-level ``discount_rate`` parameter is used as a fallback.
 
-    **Geothermal COP adjustment:** variable operational and maintenance costs
-    in EUR/kWh or EUR/MWh are applied to ``energy / COP`` for geothermal
-    assets with COP > 0, reflecting that they deliver more heat than they
-    consume as input.
+    **Variable cost basis:** variable operational and maintenance prices are
+    applied to the quantity given by ``Asset.cost_basis``: supplied heat or
+    electricity used (EUR/kWh, EUR/MWh), or gas volume used (EUR/Nm3). A
+    non-zero price gives 0.0 and a warning when the asset has no cost basis, the
+    price unit does not fit the basis, no matching time series is present, or
+    the series has a non-positive duration.
+
+    **Geothermal COP adjustment:** for geothermal assets with COP > 0 prices per
+    unit of energy are applied to ``energy / COP``, reflecting that they deliver
+    more heat than they consume as input.
     """
 
     investment_cost: float
@@ -50,11 +80,13 @@ class AssetFinancialResult(TypedDict):
     fixed_operational_cost: float
     """Annual fixed operational cost in EUR/year."""
     variable_operational_cost: float
-    """Annual variable operational cost in EUR/year (scales with energy use)."""
+    """Annual variable operational cost in EUR/year: a flat amount, or a price times the
+    annual quantity given by ``Asset.cost_basis``."""
     fixed_maintenance_cost: float
     """Annual fixed maintenance cost in EUR/year."""
     variable_maintenance_cost: float
-    """Annual variable maintenance cost in EUR/year (scales with energy use)."""
+    """Annual variable maintenance cost in EUR/year, calculated like the variable
+    operational cost."""
     annualized_capex: float
     """CAPEX spread over the asset's technical lifetime via the annuity formula, in EUR/year.
     At discount_rate = 0% this reduces to (investment + installation) / technical_lifetime."""
@@ -69,9 +101,11 @@ class AssetFinancialResult(TypedDict):
 
     ``None`` when:
 
-    - the asset is not a generating type (consumers, transport, storage, conversion), or
-    - the asset is a generating type but its annual energy production is zero or unknown
-      (no time series data supplied).
+    - the asset does not count as production (see ``Asset.counts_as_production``;
+      for example consumers, transport, storage, CHP and heat pumps other than
+      air-to-water), or
+    - the asset counts as production but its annual energy production is zero or
+      unknown (no time series data supplied).
 
     ``None`` means *not applicable or not computable* — exporters should omit the field
     or write a format-appropriate null. The system LCOE is computed separately as
@@ -114,6 +148,11 @@ class FinancialCalculator:
         replacements equal to ``ceil(system_lifetime / technical_lifetime)``.
         OPEX uses the standard end-of-period convention (``t = 1 … n``). A fractional
         final year is prorated linearly. See ``kpi_guide.rst`` for the full formula.
+
+        Each asset's CAPEX and OPEX are calculated as in ``calculate_eac()``,
+        ``calculate_tco()`` and the per-asset breakdown: per-size prices are multiplied
+        by the asset's size, and a cost in an unsupported unit counts as 0.0 with a
+        warning.
 
         Set ``round_up_replacement=False`` to use the continuous replacement factor
         ``max(1, system_lifetime / technical_lifetime)`` as a scalar multiplier on a
@@ -163,7 +202,9 @@ class FinancialCalculator:
                     f"({asset.technical_lifetime}). Cannot compute NPV."
                 )
 
-            capex = asset.investment_cost + asset.installation_cost
+            capex = self._calculate_investment_cost(asset) + self._calculate_installation_cost(
+                asset
+            )
             if round_up_replacement:
                 capex_npv = capex * sum(
                     1.0 / math.pow(1.0 + discount_rate_ratio, asset.technical_lifetime * n)
@@ -394,12 +435,13 @@ class FinancialCalculator:
 
         ``lcoe`` semantics:
 
-        - ``None`` — asset is not a generating type (consumer, storage, transport,
-          conversion), or is a generating asset whose annual energy production is zero
+        - ``None`` — asset does not count as production (see
+          ``Asset.counts_as_production``), or its annual energy production is zero
           or unknown. ``None`` means *not applicable or not computable*, regardless of
           the output format (ESDL, JSON, or any future schema). Exporters omit the field
           or write a format-appropriate null for ``None`` values.
-        - ``float`` — EUR/MWh; only set for generating assets with non-zero energy output.
+        - ``float`` — EUR/MWh; only set for assets that count as production and have
+          non-zero energy output.
 
         System LCOE must be computed separately as total NPV / total discounted energy
         output — it is not the sum of per-asset LCOEs (summing ratios with different
@@ -422,8 +464,8 @@ class FinancialCalculator:
                 MESIDO optimizer compatibility.
             annual_energy_mwh_by_asset: Optional mapping of asset ID to annual
                 energy production in MWh. When provided, ``lcoe`` is computed
-                for generating assets (those in ``PRODUCER_ASSET_TYPES``) with
-                non-zero energy. When ``None`` (default), ``lcoe`` is ``None``
+                for assets that count as production and have non-zero energy.
+                When ``None`` (default), ``lcoe`` is ``None``
                 for all assets. Callers that hold an energy calculator should
                 pre-compute this dict and pass it here.
 
@@ -571,7 +613,7 @@ class FinancialCalculator:
         fraction: float,
     ) -> float | None:
         """Compute per-asset LCOE, or return None if not applicable or not computable."""
-        if annual_energy_mwh_by_asset is None or asset.asset_type not in PRODUCER_ASSET_TYPES:
+        if annual_energy_mwh_by_asset is None or not asset.counts_as_production:
             return None
         annual_energy_mwh = annual_energy_mwh_by_asset.get(asset.id, 0.0)
         if annual_energy_mwh <= 0:
@@ -801,63 +843,12 @@ class FinancialCalculator:
         Returns:
             Variable operational cost
         """
-        allowed_units = ["EUR", "EUR/yr", "EUR/kWh", "EUR/MWh"]
-
-        if asset.variable_operational_cost_unit not in allowed_units:
-            logger.warning(
-                "Unsupported unit '%s' for variable operational cost on asset '%s'. Cost ignored.",
-                asset.variable_operational_cost_unit,
-                asset.name,
-            )
-            return 0.0
-
-        value = asset.variable_operational_cost
-
-        if asset.variable_operational_cost_unit in ["EUR", "EUR/yr"]:
-            return value
-
-        if asset.variable_operational_cost_unit in ["EUR/kWh", "EUR/MWh"]:
-            # Check if we have time series data
-            if not asset.time_series:
-                logger.debug(
-                    "No time series data for asset '%s'. "
-                    "Variable operational cost returned as 0.0.",
-                    asset.name,
-                )
-                return 0.0
-
-            # Get the first time series (assuming it's the relevant one)
-            ts = next(iter(asset.time_series.values()), None)
-            if ts is None:
-                logger.debug(
-                    "Empty time series dict for asset '%s'. "
-                    "Variable operational cost returned as 0.0.",
-                    asset.name,
-                )
-                return 0.0
-
-            # Calculate annual energy
-            duration = ts.time_step * len(ts.values)
-            if duration <= 0:
-                logger.warning(
-                    "Non-positive duration in time series for asset '%s'. "
-                    "Variable operational cost returned as 0.0.",
-                    asset.name,
-                )
-                return 0.0
-            time_factor = SECONDS_PER_YEAR / duration
-            energy_sum = sum(ts.values) * ts.time_step
-
-            # Apply unit conversion
-            factor = self._get_unit_factor(asset.variable_operational_cost_unit)
-
-            # Special case for geothermal sources
-            if asset.asset_type == AssetType.GEOTHERMAL and asset.cop > 0:
-                return time_factor * factor * value * energy_sum / asset.cop
-
-            return time_factor * factor * value * energy_sum
-
-        return 0.0
+        return self._calculate_variable_cost(
+            asset,
+            asset.variable_operational_cost,
+            asset.variable_operational_cost_unit,
+            "variable operational cost",
+        )
 
     def _calculate_fixed_maintenance_cost(self, asset: Asset) -> float:
         """Calculate fixed maintenance cost for an asset.
@@ -905,63 +896,120 @@ class FinancialCalculator:
         Returns:
             Variable maintenance cost
         """
-        allowed_units = ["EUR", "EUR/yr", "EUR/kWh", "EUR/MWh"]
+        return self._calculate_variable_cost(
+            asset,
+            asset.variable_maintenance_cost,
+            asset.variable_maintenance_cost_unit,
+            "variable maintenance cost",
+        )
 
-        if asset.variable_maintenance_cost_unit not in allowed_units:
+    def _calculate_variable_cost(
+        self, asset: Asset, value: float, unit: str, cost_name: str
+    ) -> float:
+        """Calculate a variable operational or maintenance cost for an asset.
+
+        A flat amount is returned as it is; a price per unit of energy or gas volume is
+        applied to the asset's time series by ``_calculate_series_cost``.
+
+        Args:
+            asset: Asset to calculate cost for
+            value: Cost value of the asset
+            unit: Unit of the cost value
+            cost_name: Name of the cost used in warnings
+
+        Returns:
+            Annual variable cost in EUR, or 0.0 with a warning for an unsupported unit
+        """
+        if unit not in _VARIABLE_COST_UNITS:
             logger.warning(
-                "Unsupported unit '%s' for variable maintenance cost on asset '%s'. Cost ignored.",
-                asset.variable_maintenance_cost_unit,
+                "Unsupported unit '%s' for %s on asset '%s'. Cost ignored.",
+                unit,
+                cost_name,
                 asset.name,
             )
             return 0.0
 
-        value = asset.variable_maintenance_cost
-
-        if asset.variable_maintenance_cost_unit in ["EUR", "EUR/yr"]:
+        if unit in _FLAT_VARIABLE_UNITS:
             return value
 
-        if asset.variable_maintenance_cost_unit in ["EUR/kWh", "EUR/MWh"]:
-            # Check if we have time series data
-            if not asset.time_series:
-                logger.debug(
-                    "No time series data for asset '%s'. "
-                    "Variable maintenance cost returned as 0.0.",
-                    asset.name,
-                )
-                return 0.0
+        return self._calculate_series_cost(asset, value, unit, cost_name)
 
-            # Get the first time series (assuming it's the relevant one)
-            ts = next(iter(asset.time_series.values()), None)
-            if ts is None:
-                logger.debug(
-                    "Empty time series dict for asset '%s'. "
-                    "Variable maintenance cost returned as 0.0.",
-                    asset.name,
-                )
-                return 0.0
+    def _calculate_series_cost(
+        self, asset: Asset, price: float, unit: str, cost_name: str
+    ) -> float:
+        """Apply a price to the annual total of one of the asset's time series.
 
-            # Calculate annual energy
-            duration = ts.time_step * len(ts.values)
-            if duration <= 0:
-                logger.warning(
-                    "Non-positive duration in time series for asset '%s'. "
-                    "Variable maintenance cost returned as 0.0.",
-                    asset.name,
-                )
-                return 0.0
-            time_factor = SECONDS_PER_YEAR / duration
-            energy_sum = sum(ts.values) * ts.time_step
+        The series is given by ``asset.cost_basis``. For geothermal assets with
+        COP > 0 the cost is divided by the COP.
 
-            # Apply unit conversion
-            factor = self._get_unit_factor(asset.variable_maintenance_cost_unit)
+        Args:
+            asset: Asset to calculate cost for
+            price: Cost per unit of energy or of gas volume
+            unit: Unit of the price, ``EUR/kWh``, ``EUR/MWh`` or ``EUR/Nm3``
+            cost_name: Name of the cost, used in warnings
 
-            # Special case for geothermal sources
-            if asset.asset_type == AssetType.GEOTHERMAL and asset.cop > 0:
-                return time_factor * factor * value * energy_sum / asset.cop
+        Returns:
+            Annual cost in EUR. 0.0 for a zero price. Also 0.0, with a warning,
+            when the cost basis is ``NONE``, the unit does not fit the cost basis,
+            no matching time series is present or the series has a non-positive
+            duration.
+        """
+        if price == 0:
+            return 0.0
 
-            return time_factor * factor * value * energy_sum
+        if asset.cost_basis == CostBasis.NONE:
+            logger.warning(
+                "A %s in %s is not supported for asset '%s' (%s). Cost returned as 0.0.",
+                cost_name,
+                unit,
+                asset.name,
+                asset.asset_type.value,
+            )
+            return 0.0
 
-        return 0.0
+        pricing = _SERIES_PRICING[asset.cost_basis]
+        if unit not in pricing.price_units:
+            logger.warning(
+                "A %s in %s does not fit asset '%s', which is priced on %s and needs "
+                "a price in %s. Cost returned as 0.0.",
+                cost_name,
+                unit,
+                asset.name,
+                asset.cost_basis.value,
+                " or ".join(pricing.price_units),
+            )
+            return 0.0
+
+        field = first_matching_field(asset, pricing.fields)
+        if field is None:
+            logger.warning(
+                "No time series for the %s of asset '%s'. It needs %s (one of: %s). "
+                "Cost returned as 0.0.",
+                cost_name,
+                asset.name,
+                asset.cost_basis.value,
+                ", ".join(pricing.fields),
+            )
+            return 0.0
+
+        annual_total = annualized_total(asset.time_series[field])
+        if annual_total is None:
+            logger.warning(
+                "Non-positive duration in time series '%s' for the %s of asset '%s'. "
+                "Cost returned as 0.0.",
+                field,
+                cost_name,
+                asset.name,
+            )
+            return 0.0
+
+        cost = price * self._get_unit_factor(unit) * annual_total
+
+        # Special case for geothermal sources
+        if asset.asset_type == AssetType.GEOTHERMAL and asset.cop > 0:
+            return cost / asset.cop
+
+        return cost
 
     def _get_effective_discount_rate(self, asset: Asset, fallback_rate: float) -> float:
         """Return the discount rate to use for an asset, in percentage.

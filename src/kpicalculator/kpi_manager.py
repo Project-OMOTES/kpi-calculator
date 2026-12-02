@@ -10,11 +10,7 @@ from .adapters.esdl_adapter import EsdlAdapter
 from .adapters.simulator_adapter import SimulatorAdapter
 from .calculators.emission_calculator import EmissionCalculator
 from .calculators.energy_calculator import EnergyCalculator
-from .calculators.financial_calculator import (
-    PRODUCER_ASSET_TYPES,
-    AssetFinancialResult,
-    FinancialCalculator,
-)
+from .calculators.financial_calculator import AssetFinancialResult, FinancialCalculator
 from .common.constants import (
     DEFAULT_DISCOUNT_RATE_PERCENT,
     DEFAULT_SYSTEM_LIFETIME_YEARS,
@@ -66,16 +62,17 @@ class FinancialResults(TypedDict):
 
 
 class EnergyResults(TypedDict):
-    """System-level energy KPI results. All values in Joules."""
+    """System-level energy KPI results. Energy values are annualized, in J per year."""
 
     consumption: float
-    """Total thermal energy consumed by all consumer assets in J."""
+    """Annual thermal energy consumed by all consumer assets in J per year."""
     demand: float
-    """Total thermal energy demand from all consumer assets in J."""
+    """Annual thermal energy demand from all consumer assets in J per year."""
     production: float
-    """Total thermal energy produced by all producer assets in J."""
+    """Annual energy produced by all assets that count as production in J per year."""
     efficiency: float
-    """Distribution efficiency: consumption / production (0-1). Zero when production is zero."""
+    """Distribution efficiency: consumption / production. Zero when production is zero.
+    Can exceed 1, see ``EnergyCalculator.calculate_system_efficiency``."""
 
 
 class EmissionResults(TypedDict):
@@ -94,7 +91,7 @@ class KpiResults(TypedDict):
     Four top-level keys:
 
     - ``financials``: system-level monetary KPIs (CAPEX, OPEX, NPV, LCOE, EAC, TCO)
-    - ``energy``: system-level energy totals in Joules
+    - ``energy``: system-level annual energy totals in J per year
     - ``emissions``: system-level CO2e emissions
     - ``asset_financials``: per-asset financial breakdown keyed by asset ID;
       system totals in ``financials`` are derived by summing these values
@@ -109,9 +106,9 @@ class KpiResults(TypedDict):
 class KpiManager:
     """Main class for managing KPI calculations across different data sources.
 
-    Cost unit conversion factors (EUR/kW, EUR/MW, EUR/km, EUR/kWh, EUR/MWh,
-    % OF CAPEX, etc.) are built-in and used by the cost calculator when
-    computing KPI values from ESDL costInformation elements.
+    ESDL ``costInformation`` units are converted by the ESDL adapter
+    (``adapters/esdl_cost_units.py``). The cost calculator then applies
+    time-series prices and percentage costs.
     """
 
     def __init__(self) -> None:
@@ -249,13 +246,13 @@ class KpiManager:
         energy_calc = EnergyCalculator(self.energy_system)
         emission_calc = EmissionCalculator(self.energy_system)
 
-        # Pre-compute annual energy production (MWh) for generating assets so
-        # FinancialCalculator can compute per-asset LCOE in its single pass.
-        # Non-generating assets are omitted; FinancialCalculator treats a missing key as 0.
+        # Pre-compute annual energy production (MWh) for assets that count as
+        # production so FinancialCalculator can compute per-asset LCOE in its single
+        # pass. Other assets are omitted; FinancialCalculator treats a missing key as 0.
         annual_energy_mwh_by_asset = {
             asset.id: energy_calc.get_asset_energy_production_per_year(asset) / 3.6e9
             for asset in self.energy_system.assets
-            if asset.asset_type in PRODUCER_ASSET_TYPES
+            if asset.counts_as_production
         }
 
         asset_financials = cost_calc.get_asset_financial_breakdown(

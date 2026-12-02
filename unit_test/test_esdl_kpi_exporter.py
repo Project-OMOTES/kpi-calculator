@@ -20,6 +20,14 @@ _TEST_KPI_NAME_CO2_EMISSIONS = "CO2 emissions [g]"
 _TEST_KPI_NAME_CO2_PER_MWH = "CO2 emissions per MWh [g/MWh]"
 _TEST_KPI_NAME_ENERGY_EFFICIENCY = "Energy efficiency [-]"
 _TEST_KPI_NAME_ENERGY_BREAKDOWN_WH = "Energy breakdown [Wh]"
+_TEST_KPI_NAME_COST_BREAKDOWN_EUR = "High level cost breakdown [EUR]"
+_TEST_COST_BREAKDOWN_DESCRIPTION = (
+    "CAPEX (total) is a one-time investment in EUR. OPEX (yearly) is a cost per year in EUR."
+)
+_TEST_EXPORTER_LOGGER = "kpicalculator.reporting.esdl_kpi_exporter"
+_TEST_EFFICIENCY_WARNING_REASON = (
+    "Heat from a source not counted as production can make consumption exceed production."
+)
 
 
 def _create_mock_esdl_system() -> esdl.EnergySystem:
@@ -250,23 +258,28 @@ class TestEsdlKpiExporter(unittest.TestCase):
         item = kpi_by_name[_TEST_KPI_NAME_CO2_PER_MWH].distribution.stringItem[0]
         self.assertEqual(item.value, 72000.0)
 
-    def test_annual_kpis_declare_per_year_after_reload(self):
-        """Annual KPIs carry perTimeUnit=YEAR in the XML; other KPIs carry no time unit."""
+    def _export_and_reload(self, results):
+        """Export results, write the XML, load it again and return the area KPIs."""
         from kpicalculator.reporting.esdl_kpi_exporter import EsdlKpiExporter
 
+        handler = EnergySystemHandler()
+        EsdlKpiExporter().export(results, handler.create_empty_energy_system("Test System"))
+        reloaded = EnergySystemHandler().load_from_string(handler.to_string())
+        return reloaded.instance[0].area.KPIs.kpi
+
+    def test_annual_kpis_declare_per_year_after_reload(self):
+        """Annual KPIs carry perTimeUnit=YEAR in the XML; other KPIs carry no time unit."""
         # Arrange
         results = {
             **self.mock_kpi_results,
             "financials": {**self.mock_kpi_results["financials"], "eac": 30000.0, "tco": 700000.0},
         }
-        handler = EnergySystemHandler()
-        EsdlKpiExporter().export(results, handler.create_empty_energy_system("Test System"))
 
         # Act
-        reloaded = EnergySystemHandler().load_from_string(handler.to_string())
+        kpis = self._export_and_reload(results)
 
         # Assert
-        units = {kpi.name: kpi.quantityAndUnit for kpi in reloaded.instance[0].area.KPIs.kpi}
+        units = {kpi.name: kpi.quantityAndUnit for kpi in kpis}
         annual = {
             _TEST_KPI_NAME_EAC,
             _TEST_KPI_NAME_ENERGY_BREAKDOWN_WH,
@@ -278,6 +291,60 @@ class TestEsdlKpiExporter(unittest.TestCase):
                 expected = esdl.TimeUnitEnum.YEAR if name in annual else esdl.TimeUnitEnum.NONE
                 self.assertEqual(quantity_and_unit.perTimeUnit, expected)
         self.assertEqual(units[_TEST_KPI_NAME_EAC].perUnit, esdl.UnitEnum.NONE)
+
+    def test_only_cost_breakdown_has_description_after_reload(self):
+        """The XML keeps the CAPEX/OPEX description, on the cost breakdown KPI only."""
+        # Act
+        kpis = self._export_and_reload(self.mock_kpi_results)
+
+        # Assert
+        descriptions = {kpi.name: kpi.description for kpi in kpis if kpi.description}
+        self.assertEqual(
+            descriptions, {_TEST_KPI_NAME_COST_BREAKDOWN_EUR: _TEST_COST_BREAKDOWN_DESCRIPTION}
+        )
+
+    @patch("kpicalculator.reporting.esdl_kpi_exporter.EnergySystemHandler")
+    def test_efficiency_within_rounding_tolerance_is_exported(self, _mock_handler):
+        """An efficiency at the limit of 1 + 1e-9 is exported unchanged, without a warning."""
+        from kpicalculator.reporting.esdl_kpi_exporter import EsdlKpiExporter
+
+        # Arrange
+        efficiency = 1 + 1e-9
+        exporter = EsdlKpiExporter()
+        kpis = esdl.KPIs()
+
+        # Act
+        with self.assertNoLogs(_TEST_EXPORTER_LOGGER, level="WARNING"):
+            exporter._add_energy_kpis(kpis, {"efficiency": efficiency})
+
+        # Assert
+        kpi_by_name = {kpi.name: kpi for kpi in kpis.kpi}
+        item = kpi_by_name[_TEST_KPI_NAME_ENERGY_EFFICIENCY].distribution.stringItem[0]
+        self.assertEqual(item.value, efficiency)
+
+    def test_efficiency_above_rounding_tolerance_is_omitted_with_warning(self):
+        """An efficiency above 1 + 1e-9 is left out of the ESDL but kept in the results."""
+        from kpicalculator.reporting.esdl_kpi_exporter import EsdlKpiExporter
+
+        # Arrange
+        efficiency = 1 + 2e-9
+        results = {"energy": {"production": 1e9, "efficiency": efficiency}}
+        expected_results = {"energy": dict(results["energy"])}
+        exporter = EsdlKpiExporter()
+        energy_system = self.create_mock_esdl_system()
+
+        # Act
+        with self.assertLogs(_TEST_EXPORTER_LOGGER, level="WARNING") as logs:
+            exporter.export(results, energy_system)
+
+        # Assert
+        names = [kpi.name for kpi in energy_system.instance[0].area.KPIs.kpi]
+        self.assertEqual(names, [_TEST_KPI_NAME_ENERGY_BREAKDOWN_WH])
+        self.assertEqual(len(logs.records), 1)
+        message = logs.records[0].getMessage()
+        self.assertIn(f"efficiency {efficiency} is above 1", message)
+        self.assertIn(_TEST_EFFICIENCY_WARNING_REASON, message)
+        self.assertEqual(results, expected_results)
 
     def test_export_file_mode(self):
         """Test export method in file mode saves to disk and returns True."""
