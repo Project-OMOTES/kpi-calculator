@@ -1,9 +1,8 @@
 # src/kpicalculator/adapters/esdl_cost_units.py
 """Convert ESDL cost values and their units to the units the cost calculator accepts.
 
-The rules follow MESIDO 0.1.23 where its rejection covers a format that would otherwise
-be calculated wrongly. pyESDL ``convert_to_unit`` is not used for costs: 26.10.4 turns
-1 EUR/GJ into 2.78e-7 EUR/MWh.
+A cost whose unit would otherwise be calculated wrongly is rejected. pyESDL
+``convert_to_unit`` is not used for costs, because it scales them wrongly.
 """
 
 from __future__ import annotations
@@ -114,7 +113,7 @@ def convert_cost(
         if unit_spec.reference is None:
             return _reject("the unit reference is missing")
         unit_spec = unit_spec.reference
-    # pyESDL 26.10.4 loads an enum value that it does not know as None
+    # pyESDL loads an enum value that it does not know as None
     for attribute in _UNIT_ATTRIBUTES:
         if getattr(unit_spec, attribute) is None:
             return _reject(f"the value of {attribute} is not a known ESDL value")
@@ -157,19 +156,7 @@ def _convert_sized_cost(
     power: float,
     volume: float,
 ) -> CostConversion:
-    """Convert an investment, installation or fixed cost per unit of size to an amount.
-
-    Args:
-        value: Cost per unit of size from ESDL.
-        unit_spec: Unit with a perUnit, in euros and per no time unit or per year.
-        kind: Which kind of cost the value is.
-        length: Length in m that costs per metre are sized by.
-        power: Power in W that costs per watt are sized by.
-        volume: Volume in m3 that costs per m3 are sized by.
-
-    Returns:
-        The sized amount, or a rejection.
-    """
+    """Multiply an investment, installation or fixed cost per unit of size by the size."""
     per_unit = unit_spec.perUnit.name
     sizes = {
         "METRE": ("length", length),
@@ -189,15 +176,7 @@ def _convert_sized_cost(
 
 
 def _convert_variable_price(value: float, unit_spec: esdl.QuantityAndUnitType) -> CostConversion:
-    """Convert a variable price per unit of energy or of gas volume.
-
-    Args:
-        value: Price from ESDL.
-        unit_spec: Unit with a perUnit, in euros and per no time unit or per year.
-
-    Returns:
-        The converted price, or a rejection.
-    """
+    """Convert a variable price per unit of energy or of gas volume."""
     per_unit = unit_spec.perUnit.name
     per_time = unit_spec.perTimeUnit.name
     multiplier = unit_spec.multiplier.name
@@ -210,7 +189,7 @@ def _convert_variable_price(value: float, unit_spec: esdl.QuantityAndUnitType) -
             return CostConversion(float(value), _UNCONVERTED_ENERGY_UNITS[per_multiplier])
         return CostConversion(base_price * MULTIPLIER_FACTORS["MEGA"], "EUR/MWh")
     if per_time == "NONE" and per_unit == "CUBIC_METRE":
-        # gas_consumption is in normal m3/s (simulator-core 0.9.1)
+        # gas_consumption is in normal m3/s
         return CostConversion(base_price, "EUR/Nm3")
     per_time_text = "" if per_time == "NONE" else f" per {per_time}"
     return _reject(f"variable cost per {per_unit}{per_time_text} is not supported")

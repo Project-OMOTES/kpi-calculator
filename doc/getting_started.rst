@@ -76,10 +76,10 @@ The package supports three time series sources (DataFrames, InfluxDB profiles, a
 represents a time series field; the column name must match a field name recognised by the KPI
 calculators (``ThermalConsumption``, ``ThermalProduction``, ``ThermalDemand``, ``Consumption``,
 ``Production``, ``Demand``, ``ElectricalConsumption``, ``Energy``, or ``heat_demand``).
-The simulator-specific columns ``heat_supplied`` (supplied heat), ``electricity_consumption``,
-``heat_power_primary``, ``heat_power_secondary`` and ``gas_consumption`` are also recognised. Which names are used depends on the asset type; see
-:doc:`user_documentation/kpi_reference`. Values are power in W, except ``gas_consumption``, which is gas use in
-normal m3/s with the heater efficiency already applied.
+The simulator-specific columns ``heat_supplied``, ``electricity_consumption``,
+``heat_power_primary``, ``heat_power_secondary`` and ``gas_consumption`` are also recognised.
+The names used per asset type, and their units, are listed in
+:doc:`user_documentation/kpi_reference`.
 Unrecognised column names are stored but will not contribute to any KPI — a warning is logged
 in that case:
 
@@ -191,11 +191,9 @@ embed the results into the output ESDL string:
    output_esdl_with_kpis = manager.build_esdl_string_with_kpis(output_esdl, results)
 
 The simulator produces columns named ``heat_demand`` and ``heat_supplied``. These are
-recognised directly, with no column renaming: ``heat_demand`` counts as consumption and
-demand, and ``heat_supplied`` as production for assets that count as production.
-``heat_demand`` adds no CO2 to total emissions, although it counts in the consumption that
-emissions intensity is divided by. See
-:doc:`user_documentation/kpi_reference` for the keys each calculator uses.
+recognised directly, with no column renaming. See :doc:`user_documentation/kpi_reference` for
+the keys each calculator uses and :doc:`user_documentation/kpi_guide` for how ``heat_demand``
+enters emissions.
 
 .. _results-structure:
 

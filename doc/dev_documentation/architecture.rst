@@ -233,15 +233,9 @@ derived from the field name tuples imported by the calculators:
 
 ``heat_power_primary`` and ``heat_power_secondary`` are the field names emitted by
 ``omotes_simulator_core`` for heat pump and heat exchanger assets (primary side = consumer of
-heat, secondary side = producer of heat). ``heat_demand`` is the heat that simulator-core
-0.9.1 writes as delivered to consumers. ``electricity_consumption`` is the lowercase field name
-that simulator-core 0.9.1 writes for electric boilers (seen in a simulation run) and,
-according to its source code, for heat pumps (not run), alongside the ESDL-native
-``ElectricalConsumption``.
-
-``gas_consumption`` is gas use in normal m3/s with the heater efficiency already applied, as
-simulator-core 0.9.1 writes it for gas heaters. It is used only for gas costs. Series supplied
-as DataFrames or XML are assumed to be in the same unit.
+heat, secondary side = producer of heat). The meaning, source and units of ``heat_demand``,
+``electricity_consumption`` and ``gas_consumption``, and which of them were seen in a
+simulation run, are described under *Time Series Keys* in the KPI Reference.
 
 Columns with unrecognised names are stored in the time series dict but will not be picked up by
 any calculator — a warning is logged at load time so callers can catch the mismatch early.
@@ -289,16 +283,8 @@ logs a WARNING with the asset, field and reason. A cost of 0 is not reported.
 The cost sizes are used for cost sizing only; ``Asset.power`` and ``Asset.length`` do not
 change. ``aggregationCount`` is not applied to costs.
 
-.. code-block:: text
-
-   Size      Source
-   ──────────────────────────────────────────────────────────────────────
-   length    length of a Pipe or ElectricityCable
-   power     ATES: maxDischargeRate (no fallback)
-             HeatExchange: capacity
-             other assets: Asset.power; 0 when the type has no power field
-             (HybridHeatPump, ProductionPlant)
-   volume    volume of a storage asset; 0 when the type has none (Battery)
+The size each unit is multiplied by (length, power or volume, and the asset types that
+have none) is listed under *Cost Units* in the KPI Reference.
 
 Calculator Units
 ^^^^^^^^^^^^^^^^
@@ -420,14 +406,9 @@ Emission Calculator
 - **Emissions per MWh**: total_emissions / consumption_in_MWh
 - **Series selection**: by ``asset_type``, not ``conversion_kind``, using ``EMISSION_SERIES_FIELDS`` (``adapters/common_model.py``); the adapter's unused-carrier warning applies to the asset types listed there. Consumers use ``EMISSION_CONSUMER_FIELDS``, which excludes ``heat_demand``; the consumption in the denominator includes it.
 
-Emission factors come from ESDL carrier definitions (kg CO2/GJ). Only ``EnergyCarrier``
-factors are read; the ``emission`` attribute of ``HeatCommodity`` and other ``Commodity``
-types is not.
-The adapter reads only the first port that has a carrier. When that carrier is not an
-``EnergyCarrier``, the factor is set to ``0.0`` and a DEBUG message is logged — emissions for
-that asset are not included in the total. For a producer, geothermal source, consumer or
-conversion asset it also logs a WARNING when a later port has an ``EnergyCarrier`` with a
-non-zero factor, so the port order decides whether such an asset has emissions.
+Emission factors come from ESDL carrier definitions (kg CO2/GJ). Which carrier ports are read,
+and when the adapter logs a DEBUG message or a WARNING, are described under *Total CO2
+Emissions* in the KPI Guide.
 The same logging conventions apply: missing data at DEBUG, zero duration at WARNING.
 
 ESDL Export

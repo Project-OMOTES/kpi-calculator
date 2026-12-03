@@ -345,16 +345,22 @@ class EsdlKpiExporter(BaseExporter):
 
         # Set quantity and unit
         kpi.quantityAndUnit = esdl.QuantityAndUnitType()
-        kpi.quantityAndUnit.physicalQuantity = self._get_physical_quantity_enum(physical_quantity)
-        kpi.quantityAndUnit.unit = self._get_unit_enum(unit)
+        kpi.quantityAndUnit.physicalQuantity = self._get_enum(
+            esdl.PhysicalQuantityEnum, physical_quantity, "physical quantity"
+        )
+        kpi.quantityAndUnit.unit = self._get_enum(esdl.UnitEnum, unit, "unit")
 
         # Set per unit if specified
         if per_unit:
-            kpi.quantityAndUnit.perUnit = self._get_unit_enum(per_unit)
+            kpi.quantityAndUnit.perUnit = self._get_enum(esdl.UnitEnum, per_unit, "unit")
         if per_multiplier:
-            kpi.quantityAndUnit.perMultiplier = self._get_multiplier_enum(per_multiplier)
+            kpi.quantityAndUnit.perMultiplier = self._get_enum(
+                esdl.MultiplierEnum, per_multiplier, "multiplier"
+            )
         if per_time_unit:
-            kpi.quantityAndUnit.perTimeUnit = self._get_time_unit_enum(per_time_unit)
+            kpi.quantityAndUnit.perTimeUnit = self._get_enum(
+                esdl.TimeUnitEnum, per_time_unit, "time unit"
+            )
 
         # Create distribution
         kpi.distribution = esdl.StringLabelDistribution()
@@ -366,73 +372,22 @@ class EsdlKpiExporter(BaseExporter):
 
         return kpi
 
-    def _get_physical_quantity_enum(self, quantity_name: str) -> esdl.PhysicalQuantityEnum:
-        """Convert string to ESDL PhysicalQuantityEnum with error handling.
+    @staticmethod
+    def _get_enum(enum: object, name: str, label: str) -> object:
+        """Look up an ESDL enum member by name.
 
         Args:
-            quantity_name: String name of physical quantity (e.g., "COST", "ENERGY")
-
-        Returns:
-            Corresponding ESDL PhysicalQuantityEnum member
-
-        Raises:
-            ValueError: If quantity_name is not a valid ESDL physical quantity
-        """
-        try:
-            return getattr(esdl.PhysicalQuantityEnum, quantity_name)
-        except AttributeError as e:
-            raise ValueError(f"Invalid ESDL physical quantity: {quantity_name}") from e
-
-    def _get_unit_enum(self, unit_name: str) -> esdl.UnitEnum:
-        """Convert string to ESDL UnitEnum with error handling.
-
-        Args:
-            unit_name: String name of unit (e.g., "EURO", "WATTHOUR", "GRAM")
-
-        Returns:
-            Corresponding ESDL UnitEnum member
+            enum: pyecore enum, e.g. ``esdl.UnitEnum``
+            name: Member name, e.g. "EURO", "MEGA", "YEAR"
+            label: Description used in the error message, e.g. "unit"
 
         Raises:
-            ValueError: If unit_name is not a valid ESDL unit
+            ValueError: If the enum has no member with this name
         """
         try:
-            return getattr(esdl.UnitEnum, unit_name)
+            return getattr(enum, name)
         except AttributeError as e:
-            raise ValueError(f"Invalid ESDL unit: {unit_name}") from e
-
-    def _get_multiplier_enum(self, multiplier_name: str) -> esdl.MultiplierEnum:
-        """Convert string to ESDL MultiplierEnum with error handling.
-
-        Args:
-            multiplier_name: String name of multiplier (e.g., "KILO", "MEGA")
-
-        Returns:
-            Corresponding ESDL MultiplierEnum member
-
-        Raises:
-            ValueError: If multiplier_name is not a valid ESDL multiplier
-        """
-        try:
-            return getattr(esdl.MultiplierEnum, multiplier_name)
-        except AttributeError as e:
-            raise ValueError(f"Invalid ESDL multiplier: {multiplier_name}") from e
-
-    def _get_time_unit_enum(self, time_unit_name: str) -> esdl.TimeUnitEnum:
-        """Convert string to ESDL TimeUnitEnum with error handling.
-
-        Args:
-            time_unit_name: String name of time unit (e.g., "YEAR")
-
-        Returns:
-            Corresponding ESDL TimeUnitEnum member
-
-        Raises:
-            ValueError: If time_unit_name is not a valid ESDL time unit
-        """
-        try:
-            return getattr(esdl.TimeUnitEnum, time_unit_name)
-        except AttributeError as e:
-            raise ValueError(f"Invalid ESDL time unit: {time_unit_name}") from e
+            raise ValueError(f"Invalid ESDL {label}: {name}") from e
 
     def _create_string_item(self, label: str, value: float) -> esdl.StringItem:
         """Create an ESDL StringItem for labeled distribution data.

@@ -351,7 +351,7 @@ class SimulatorFieldMappingTest(unittest.TestCase):
 
     def test__heat_demand__maps_to_consumption_and_system_lcoe(self) -> None:
         # Arrange
-        # simulator-core 0.9.1 reports a consumer's delivered heat only as heat_demand.
+        # The simulator reports a consumer's delivered heat only as heat_demand.
 
         # Act
         results = self._load_and_calculate(self.CONSUMER_ID, "heat_demand")
@@ -1017,6 +1017,17 @@ class FinancialCalculatorUnitBranchTest(unittest.TestCase):
     # _calculate_investment_cost                                           #
     # ------------------------------------------------------------------ #
 
+    def _assert_variable_cost_warning(self, asset: Asset, message: str) -> None:
+        """Assert the variable operational cost of ``asset`` is 0.0 with one warning ``message``."""
+        calc = FinancialCalculator(self._make_system(asset))
+
+        with self.assertLogs(_FINANCIAL_LOGGER, level="WARNING") as cm:
+            result = calc._calculate_variable_operational_cost(asset)
+
+        self.assertEqual(result, 0.0)
+        self.assertEqual(len(cm.output), 1)
+        self.assertIn(message, cm.output[0])
+
     def test_investment_cost_eur_kw(self) -> None:
         """EUR/kW investment cost scales linearly with asset power.
 
@@ -1345,19 +1356,10 @@ class FinancialCalculatorUnitBranchTest(unittest.TestCase):
                         "heat_demand": self._make_hourly_time_series(60_000.0),
                     },
                 )
-                calc = FinancialCalculator(self._make_system(asset))
-
-                # Act
-                with self.assertLogs(_FINANCIAL_LOGGER, level="WARNING") as cm:
-                    result = calc._calculate_variable_operational_cost(asset)
-
-                # Assert
-                self.assertEqual(result, 0.0)
-                self.assertEqual(len(cm.output), 1)
-                self.assertIn(
+                self._assert_variable_cost_warning(
+                    asset,
                     "A variable operational cost in EUR/MWh is not supported for asset "
                     f"'Test Asset' ({kind_name})",
-                    cm.output[0],
                 )
 
     def test_variable_cost_missing_series_logs_warning_without_fallback(self) -> None:
@@ -1386,19 +1388,10 @@ class FinancialCalculatorUnitBranchTest(unittest.TestCase):
                     variable_operational_cost_unit=unit,
                     time_series={"ThermalProduction": self._make_hourly_time_series(100_000.0)},
                 )
-                calc = FinancialCalculator(self._make_system(asset))
-
-                # Act
-                with self.assertLogs(_FINANCIAL_LOGGER, level="WARNING") as cm:
-                    result = calc._calculate_variable_operational_cost(asset)
-
-                # Assert
-                self.assertEqual(result, 0.0)
-                self.assertEqual(len(cm.output), 1)
-                self.assertIn(
+                self._assert_variable_cost_warning(
+                    asset,
                     "No time series for the variable operational cost of asset "
                     f"'Test Asset'. {needed}",
-                    cm.output[0],
                 )
 
     def test_variable_cost_price_unit_not_fitting_basis_logs_warning(self) -> None:
@@ -1431,19 +1424,10 @@ class FinancialCalculatorUnitBranchTest(unittest.TestCase):
                         "gas_consumption": self._make_hourly_time_series(0.004),
                     },
                 )
-                calc = FinancialCalculator(self._make_system(asset))
-
-                # Act
-                with self.assertLogs(_FINANCIAL_LOGGER, level="WARNING") as cm:
-                    result = calc._calculate_variable_operational_cost(asset)
-
-                # Assert
-                self.assertEqual(result, 0.0)
-                self.assertEqual(len(cm.output), 1)
-                self.assertIn(
+                self._assert_variable_cost_warning(
+                    asset,
                     f"A variable operational cost in {unit} does not fit asset 'Test Asset', "
                     f"which is priced on {needed}",
-                    cm.output[0],
                 )
 
     def test_flat_variable_cost_of_consumer_is_kept(self) -> None:

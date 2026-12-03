@@ -909,16 +909,8 @@ class FinancialCalculator:
         """Calculate a variable operational or maintenance cost for an asset.
 
         A flat amount is returned as it is; a price per unit of energy or gas volume is
-        applied to the asset's time series by ``_calculate_series_cost``.
-
-        Args:
-            asset: Asset to calculate cost for
-            value: Cost value of the asset
-            unit: Unit of the cost value
-            cost_name: Name of the cost used in warnings
-
-        Returns:
-            Annual variable cost in EUR, or 0.0 with a warning for an unsupported unit
+        applied to the asset's time series by ``_calculate_series_cost``. An unsupported
+        unit gives 0.0 with a warning.
         """
         if unit not in _VARIABLE_COST_UNITS:
             logger.warning(
@@ -940,13 +932,8 @@ class FinancialCalculator:
         """Apply a price to the annual total of one of the asset's time series.
 
         The series is given by ``asset.cost_basis``. For geothermal assets with
-        COP > 0 the cost is divided by the COP.
-
-        Args:
-            asset: Asset to calculate cost for
-            price: Cost per unit of energy or of gas volume
-            unit: Unit of the price, ``EUR/kWh``, ``EUR/MWh`` or ``EUR/Nm3``
-            cost_name: Name of the cost, used in warnings
+        COP > 0 the cost is divided by the COP. ``price`` is per unit of energy or of gas
+        volume, in ``EUR/kWh``, ``EUR/MWh`` or ``EUR/Nm3`` as given by ``unit``.
 
         Returns:
             Annual cost in EUR. 0.0 for a zero price. Also 0.0, with a warning,

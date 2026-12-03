@@ -222,7 +222,7 @@ class TestEsdlKpiExporter(unittest.TestCase):
 
     @patch("kpicalculator.reporting.esdl_kpi_exporter.EnergySystemHandler")
     def test_per_mwh_kpis_declare_mega_watt_hour(self, _mock_handler):
-        """LCOE and CO2 intensity declare their denominator as MWh."""
+        """LCOE and CO2 intensity declare MWh as denominator; CO2 intensity goes from kg to g."""
         from kpicalculator.reporting.esdl_kpi_exporter import EsdlKpiExporter
 
         # Arrange
@@ -240,23 +240,8 @@ class TestEsdlKpiExporter(unittest.TestCase):
                 quantity_and_unit = kpi_by_name[name].quantityAndUnit
                 self.assertEqual(quantity_and_unit.perUnit, esdl.UnitEnum.WATTHOUR)
                 self.assertEqual(quantity_and_unit.perMultiplier, esdl.MultiplierEnum.MEGA)
-
-    @patch("kpicalculator.reporting.esdl_kpi_exporter.EnergySystemHandler")
-    def test_co2_per_mwh_converts_kilograms_to_grams(self, _mock_handler):
-        """Emission intensity arrives in kg/MWh and is exported in g/MWh."""
-        from kpicalculator.reporting.esdl_kpi_exporter import EsdlKpiExporter
-
-        # Arrange
-        exporter = EsdlKpiExporter()
-        kpis = esdl.KPIs()
-
-        # Act
-        exporter._add_emission_kpis(kpis, {"per_mwh": 72.0})
-
-        # Assert
-        kpi_by_name = {kpi.name: kpi for kpi in kpis.kpi}
-        item = kpi_by_name[_TEST_KPI_NAME_CO2_PER_MWH].distribution.stringItem[0]
-        self.assertEqual(item.value, 72000.0)
+        co2_item = kpi_by_name[_TEST_KPI_NAME_CO2_PER_MWH].distribution.stringItem[0]
+        self.assertAlmostEqual(co2_item.value, 2.4 * 1000)
 
     def _export_and_reload(self, results):
         """Export results, write the XML, load it again and return the area KPIs."""
@@ -267,8 +252,8 @@ class TestEsdlKpiExporter(unittest.TestCase):
         reloaded = EnergySystemHandler().load_from_string(handler.to_string())
         return reloaded.instance[0].area.KPIs.kpi
 
-    def test_annual_kpis_declare_per_year_after_reload(self):
-        """Annual KPIs carry perTimeUnit=YEAR in the XML; other KPIs carry no time unit."""
+    def test_annual_kpis_and_description_after_reload(self):
+        """Annual KPIs carry perTimeUnit=YEAR in the XML; only cost breakdown has a description."""
         # Arrange
         results = {
             **self.mock_kpi_results,
@@ -291,13 +276,6 @@ class TestEsdlKpiExporter(unittest.TestCase):
                 expected = esdl.TimeUnitEnum.YEAR if name in annual else esdl.TimeUnitEnum.NONE
                 self.assertEqual(quantity_and_unit.perTimeUnit, expected)
         self.assertEqual(units[_TEST_KPI_NAME_EAC].perUnit, esdl.UnitEnum.NONE)
-
-    def test_only_cost_breakdown_has_description_after_reload(self):
-        """The XML keeps the CAPEX/OPEX description, on the cost breakdown KPI only."""
-        # Act
-        kpis = self._export_and_reload(self.mock_kpi_results)
-
-        # Assert
         descriptions = {kpi.name: kpi.description for kpi in kpis if kpi.description}
         self.assertEqual(
             descriptions, {_TEST_KPI_NAME_COST_BREAKDOWN_EUR: _TEST_COST_BREAKDOWN_DESCRIPTION}

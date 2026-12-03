@@ -162,9 +162,10 @@ it is a flat amount in EUR.
      - length of a pipe or electricity cable
    * - W (any prefix)
      - asset power (0 for a ``HybridHeatPump`` or ``ProductionPlant``, which have no power
-       field); ``maxDischargeRate`` for an ATES and ``capacity`` for a heat exchanger
+       field); ``maxDischargeRate`` for an ATES (no fallback when it is missing) and
+       ``capacity`` for a heat exchanger
    * - m3
-     - volume of a storage asset
+     - volume of a storage asset (0 for a ``Battery``, which has no volume field)
 
 A size of 0 or less means the cost is not applied, and so is any other per-unit. The sized
 amount is not multiplied by ``aggregationCount``. A per-year investment or installation cost is

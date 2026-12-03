@@ -492,12 +492,6 @@ class EsdlAdapter(BaseAdapter):
 
         A heat pump with exactly one OutPort is classified as air-to-water. Only
         OutPorts are counted, so additional InPorts do not change the classification.
-
-        Args:
-            esdl_element: ESDL element
-
-        Returns:
-            ConversionKind enum value, or None for elements without one
         """
         if isinstance(esdl_element, esdl.GasHeater):
             return ConversionKind.GAS_HEATER
@@ -535,7 +529,7 @@ class EsdlAdapter(BaseAdapter):
             Power in watts or 0.0 if not applicable
         """
         if isinstance(esdl_element, esdl.Producer | esdl.Consumer | esdl.Conversion):
-            # pyESDL 26.10.4: HybridHeatPump and ProductionPlant have no power attribute
+            # HybridHeatPump and ProductionPlant have no power attribute
             return float(getattr(esdl_element, "power", None) or 0.0)
         return 0.0
 
@@ -555,14 +549,7 @@ class EsdlAdapter(BaseAdapter):
         return 0.0
 
     def _get_cost_length(self, esdl_element: esdl.Asset) -> float:
-        """Get the length that costs per metre are sized by.
-
-        Args:
-            esdl_element: ESDL element
-
-        Returns:
-            Length in meters of a pipe or electricity cable, otherwise 0.0
-        """
+        """Get the length in m of a pipe or electricity cable, otherwise 0.0."""
         if isinstance(esdl_element, esdl.ElectricityCable):
             return float(esdl_element.length or 0.0)
         return self._get_length(esdl_element)
@@ -571,13 +558,8 @@ class EsdlAdapter(BaseAdapter):
         """Get the power that costs per watt are sized by.
 
         An ATES is sized by ``maxDischargeRate``, with no fallback to another
-        attribute, and a heat exchanger by ``capacity``.
-
-        Args:
-            esdl_element: ESDL element
-
-        Returns:
-            Power in watts, or 0.0 if not set or not applicable
+        attribute, and a heat exchanger by ``capacity``. Returns 0.0 if not set or not
+        applicable.
         """
         if isinstance(esdl_element, esdl.ATES):
             return float(esdl_element.maxDischargeRate or 0.0)
@@ -595,7 +577,7 @@ class EsdlAdapter(BaseAdapter):
             Volume in cubic meters or 0.0 if not applicable
         """
         if isinstance(esdl_element, esdl.Storage):
-            # pyESDL 26.10.4: Battery has no volume attribute
+            # Battery has no volume attribute
             return float(getattr(esdl_element, "volume", None) or 0.0)
         return 0.0
 

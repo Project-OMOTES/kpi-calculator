@@ -44,86 +44,36 @@ class TestConvertCost(unittest.TestCase):
             reference=_spec(multiplier="KILO", per_unit="WATTHOUR", per_multiplier="MEGA")
         )
         # label, value, unit spec, kind, sizes, expected value, expected unit
+        # Rows that do not fit on one line break after the kind, with sizes and results below.
+        # fmt: off
         cases = [
             ("no unit spec", 100.0, None, var, {}, 100.0, "EUR"),
             ("unset unit", 100.0, _spec(unit="NONE"), inv, {}, 100.0, "EUR"),
             ("percent", 2.0, _spec("PERCENT", "KILO"), fixed, {}, 2.0, "% OF CAPEX"),
             ("kEUR investment", 500.0, _spec(multiplier="KILO"), inv, {}, 500_000.0, "EUR"),
-            (
-                "per km",
-                0.1,
-                _spec(per_unit="METRE", per_multiplier="KILO"),
-                inv,
-                {"length": 2_000.0},
-                0.2,
-                "EUR",
-            ),
-            (
-                "kEUR per MW",
-                2.0,
-                _spec(multiplier="KILO", per_unit="WATT", per_multiplier="MEGA"),
-                inv,
-                {"power": 4e6},
-                8_000.0,
-                "EUR",
-            ),
-            (
-                "per MW per year",
-                1_000.0,
-                _spec(per_unit="WATT", per_multiplier="MEGA", per_time="YEAR"),
-                fixed,
-                {"power": 4e6},
-                4_000.0,
-                "EUR/yr",
-            ),
-            (
-                "per kWh",
-                0.1,
-                _spec(per_unit="WATTHOUR", per_multiplier="KILO"),
-                var,
-                {},
-                0.1,
-                "EUR/kWh",
-            ),
-            (
-                "per MWh",
-                50.0,
-                _spec(per_unit="WATTHOUR", per_multiplier="MEGA"),
-                var,
-                {},
-                50.0,
-                "EUR/MWh",
-            ),
-            (
-                "per GWh",
-                50_000.0,
-                _spec(per_unit="WATTHOUR", per_multiplier="GIGA"),
-                var,
-                {},
-                50.0,
-                "EUR/MWh",
-            ),
+            ("per km", 0.1, _spec(per_unit="METRE", per_multiplier="KILO"), inv,
+             {"length": 2_000.0}, 0.2, "EUR"),
+            ("kEUR per MW", 2.0,
+             _spec(multiplier="KILO", per_unit="WATT", per_multiplier="MEGA"), inv,
+             {"power": 4e6}, 8_000.0, "EUR"),
+            ("per MW per year", 1_000.0,
+             _spec(per_unit="WATT", per_multiplier="MEGA", per_time="YEAR"), fixed,
+             {"power": 4e6}, 4_000.0, "EUR/yr"),
+            ("per kWh", 0.1, _spec(per_unit="WATTHOUR", per_multiplier="KILO"), var,
+             {}, 0.1, "EUR/kWh"),
+            ("per MWh", 50.0, _spec(per_unit="WATTHOUR", per_multiplier="MEGA"), var,
+             {}, 50.0, "EUR/MWh"),
+            ("per GWh", 50_000.0, _spec(per_unit="WATTHOUR", per_multiplier="GIGA"), var,
+             {}, 50.0, "EUR/MWh"),
             ("per Wh", 0.00005, _spec(per_unit="WATTHOUR"), var, {}, 50.0, "EUR/MWh"),
             ("referenced kEUR per MWh", 0.05, referenced, var, {}, 50.0, "EUR/MWh"),
-            (
-                "kEUR per kWh",
-                0.5,
-                _spec(multiplier="KILO", per_unit="WATTHOUR", per_multiplier="KILO"),
-                var,
-                {},
-                500_000.0,
-                "EUR/MWh",
-            ),
-            (
-                "kEUR gas per m3",
-                0.0005,
-                _spec(multiplier="KILO", per_unit="CUBIC_METRE"),
-                var,
-                {},
-                0.5,
-                "EUR/Nm3",
-            ),
+            ("kEUR per kWh", 0.5,
+             _spec(multiplier="KILO", per_unit="WATTHOUR", per_multiplier="KILO"), var,
+             {}, 500_000.0, "EUR/MWh"),
+            ("kEUR gas per m3", 0.0005, _spec(multiplier="KILO", per_unit="CUBIC_METRE"), var,
+             {}, 0.5, "EUR/Nm3"),
         ]
+        # fmt: on
 
         for label, value, spec, kind, sizes, expected_value, expected_unit in cases:
             with self.subTest(label):
@@ -138,33 +88,17 @@ class TestConvertCost(unittest.TestCase):
 
     def test_per_multiplier_without_per_unit_is_ignored(self) -> None:
         """The euro prefix still applies exactly once."""
+        fixed, var = CostKind.FIXED, CostKind.VARIABLE
         # label, value, spec, kind, expected value, expected unit
+        # fmt: off
         cases = [
-            (
-                "flat per year",
-                1e6,
-                _spec(per_multiplier="MEGA", per_time="YEAR"),
-                CostKind.FIXED,
-                1e6,
-                "EUR/yr",
-            ),
-            (
-                "kEUR flat variable",
-                7.0,
-                _spec(multiplier="KILO", per_multiplier="MEGA"),
-                CostKind.VARIABLE,
-                7_000.0,
-                "EUR",
-            ),
-            (
-                "percent",
-                2.0,
-                _spec("PERCENT", per_multiplier="MEGA"),
-                CostKind.FIXED,
-                2.0,
-                "% OF CAPEX",
-            ),
+            ("flat per year", 1e6, _spec(per_multiplier="MEGA", per_time="YEAR"), fixed,
+             1e6, "EUR/yr"),
+            ("kEUR flat variable", 7.0, _spec(multiplier="KILO", per_multiplier="MEGA"), var,
+             7_000.0, "EUR"),
+            ("percent", 2.0, _spec("PERCENT", per_multiplier="MEGA"), fixed, 2.0, "% OF CAPEX"),
         ]
+        # fmt: on
 
         for label, value, spec, kind, expected_value, expected_unit in cases:
             with self.subTest(label):
@@ -177,70 +111,35 @@ class TestConvertCost(unittest.TestCase):
 
     def test_rejected_units(self) -> None:
         """A rejected cost is 0.0 with a unit naming the reason, also when sized."""
+        inv_only, var_only, fixed_only = (
+            (CostKind.INVESTMENT,),
+            (CostKind.VARIABLE,),
+            (CostKind.FIXED,),
+        )
         month = "per time unit MONTH is not supported"
         # Sizes that would allow sizing, so these cases are rejected for their unit alone
         sizes = {"length": 10.0, "power": 10.0, "volume": 10.0}
         no_sizes = {"length": 0.0, "power": 0.0, "volume": 0.0}
-        # label, spec, kinds, expected reason, sizes
+        # label, spec, kinds, expected reason
+        # fmt: off
         cases = [
-            (
-                "unresolved reference",
-                esdl.QuantityAndUnitReference(),
-                (CostKind.INVESTMENT,),
-                "the unit reference is missing",
-                sizes,
-            ),
-            (
-                "dollar",
-                _spec("DOLLAR"),
-                (CostKind.INVESTMENT,),
-                "unit DOLLAR is not supported",
-                sizes,
-            ),
-            ("per month", _spec(per_time="MONTH"), tuple(CostKind), month, sizes),
-            (
-                "percent per month",
-                _spec("PERCENT", per_time="MONTH"),
-                (CostKind.FIXED,),
-                month,
-                sizes,
-            ),
-            (
-                "variable per J",
-                _spec(per_unit="JOULE"),
-                (CostKind.VARIABLE,),
-                "variable cost per JOULE is not supported",
-                sizes,
-            ),
-            (
-                "variable per W",
-                _spec(per_unit="WATT", per_multiplier="MEGA"),
-                (CostKind.VARIABLE,),
-                "variable cost per WATT is not supported",
-                sizes,
-            ),
-            (
-                "variable per Wh per year",
-                _spec(per_unit="WATTHOUR", per_time="YEAR"),
-                (CostKind.VARIABLE,),
-                "variable cost per WATTHOUR per YEAR is not supported",
-                sizes,
-            ),
-            (
-                "variable per m3 per year",
-                _spec(per_unit="CUBIC_METRE", per_time="YEAR"),
-                (CostKind.VARIABLE,),
-                "variable cost per CUBIC_METRE per YEAR is not supported",
-                sizes,
-            ),
-            (
-                "investment per Wh",
-                _spec(per_unit="WATTHOUR"),
-                (CostKind.INVESTMENT,),
-                "investment cost per WATTHOUR is not supported",
-                sizes,
-            ),
+            ("unresolved reference", esdl.QuantityAndUnitReference(), inv_only,
+             "the unit reference is missing"),
+            ("dollar", _spec("DOLLAR"), inv_only, "unit DOLLAR is not supported"),
+            ("per month", _spec(per_time="MONTH"), tuple(CostKind), month),
+            ("percent per month", _spec("PERCENT", per_time="MONTH"), fixed_only, month),
+            ("variable per J", _spec(per_unit="JOULE"), var_only,
+             "variable cost per JOULE is not supported"),
+            ("variable per W", _spec(per_unit="WATT", per_multiplier="MEGA"), var_only,
+             "variable cost per WATT is not supported"),
+            ("variable per Wh per year", _spec(per_unit="WATTHOUR", per_time="YEAR"), var_only,
+             "variable cost per WATTHOUR per YEAR is not supported"),
+            ("variable per m3 per year", _spec(per_unit="CUBIC_METRE", per_time="YEAR"), var_only,
+             "variable cost per CUBIC_METRE per YEAR is not supported"),
+            ("investment per Wh", _spec(per_unit="WATTHOUR"), inv_only,
+             "investment cost per WATTHOUR is not supported"),
         ]
+        # fmt: on
         sized_cases = [
             (
                 f"no {size}",
@@ -256,7 +155,8 @@ class TestConvertCost(unittest.TestCase):
             )
         ]
 
-        for label, spec, kinds, reason, available in cases + sized_cases:
+        all_cases = [(*case, sizes) for case in cases] + sized_cases
+        for label, spec, kinds, reason, available in all_cases:
             for kind in kinds:
                 with self.subTest(label, kind=kind):
                     result = convert_cost(5.0, spec, kind, **available)
@@ -497,7 +397,7 @@ def _esdl_with_asset(asset_xml: str) -> str:
 
 class TestCostsFromEsdlString(unittest.TestCase):
     def test_unknown_unit_value_rejects_the_cost(self) -> None:
-        """pyESDL 26.10.4 loads an unknown enum value as None instead of failing."""
+        """pyESDL loads an unknown enum value as None instead of failing."""
         for attribute in ("unit", "multiplier", "perUnit", "perMultiplier", "perTimeUnit"):
             with self.subTest(attribute):
                 attributes = {"unit": "EURO", "perUnit": "WATT", attribute: "UNKNOWN"}

@@ -84,7 +84,7 @@ EMISSION_CONSUMER_FIELDS: tuple[str, ...] = (
     "Energy",
     "heat_power_primary",  # HeatPump/HeatExchanger primary side (consumer of heat)
 )
-# heat_demand is simulator-core 0.9.1's delivered heat on consumers. It is not used to
+# heat_demand is the simulator's delivered heat on consumers. It is not used to
 # select the series that consumer emissions are calculated from.
 CONSUMPTION_FIELDS: tuple[str, ...] = (*EMISSION_CONSUMER_FIELDS, "heat_demand")
 DEMAND_FIELDS: tuple[str, ...] = ("ThermalDemand", "Demand", "heat_demand")
@@ -100,8 +100,8 @@ ELECTRICAL_CONSUMPTION_FIELDS: tuple[str, ...] = (
     "electricity_consumption",  # simulator-core field name (lowercase)
 )
 CONVERSION_FIELDS: tuple[str, ...] = (*ELECTRICAL_CONSUMPTION_FIELDS, "ThermalProduction")
-# Gas use in normal m3/s with efficiency already applied, as simulator-core 0.9.1 writes
-# it for gas heaters
+# Gas use in normal m3/s with efficiency already applied, as the simulator writes it
+# for gas heaters
 GAS_CONSUMPTION_FIELDS: tuple[str, ...] = ("gas_consumption",)
 
 # Union of all recognised field names — used to warn when a DataFrame column
