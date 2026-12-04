@@ -411,7 +411,7 @@ These defaults affect all calculations. Understanding them helps interpret resul
 
 **Discount rate:** 5%. Represents the cost of capital for energy infrastructure. Override with ``discount_rate`` in ``calculate_all_kpis()``.
 
-**Technical lifetime per asset:** 40 years if not specified in ESDL. Real values vary widely — pipes last 40-50 years, heat pumps 15-20.
+**Technical lifetime per asset:** 30 years if not specified in ESDL. Real values vary widely — pipes last 40-50 years, heat pumps 15-20.
 
 Limitations
 -----------
