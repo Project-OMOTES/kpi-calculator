@@ -141,6 +141,7 @@ class TestEsdlKpiExporter(unittest.TestCase):
         expected_opex = self.mock_kpi_results["financials"]["opex"]["All"]
         self.assertAlmostEqual(float(capex_item.value), expected_capex, places=2)
         self.assertAlmostEqual(float(opex_item.value), expected_opex, places=2)
+        self.assertEqual(cost_kpi.quantityAndUnit.unit, esdl.UnitEnum.EURO)
 
     @patch("kpicalculator.reporting.esdl_kpi_exporter.EnergySystemHandler")
     def test_add_energy_kpis(self, _mock_handler):
@@ -340,7 +341,7 @@ class TestEsdlKpiExporter(unittest.TestCase):
             )
 
             # Assert
-            self.assertTrue(result)
+            self.assertIs(result, True)
             self.assertTrue(
                 Path(output_file).exists(), f"Output file {output_file} was not created."
             )
