@@ -32,7 +32,7 @@ The simplest way to calculate KPIs is from an ESDL file:
 .. note::
    Validated by `test_quick_start <https://github.com/Project-OMOTES/kpi-calculator/blob/v0.3.0/unit_test/test_examples.py>`_ in |test_examples|.
 
-By default, the analysis uses a 30-year system lifetime with a 5% discount rate. Assets default to a 40-year technical lifetime when not specified in the ESDL. Both lifetime and discount rate can be overridden via ``KpiManager.calculate_all_kpis()``:
+By default, the analysis uses a 30-year system lifetime with a 5% discount rate. Assets default to a 30-year technical lifetime when not specified in the ESDL. Both lifetime and discount rate can be overridden via ``KpiManager.calculate_all_kpis()``:
 
 .. code-block:: python
 

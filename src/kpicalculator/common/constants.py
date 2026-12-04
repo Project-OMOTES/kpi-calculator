@@ -17,7 +17,7 @@ DEFAULT_WEEK_TIME_STEP = 3600 * 24 * 7  # 1 week in seconds
 
 # System defaults
 DEFAULT_SYSTEM_LIFETIME_YEARS = 30.0
-DEFAULT_TECHNICAL_LIFETIME_YEARS = 40.0
+DEFAULT_TECHNICAL_LIFETIME_YEARS = 30.0
 DEFAULT_DISCOUNT_RATE_PERCENT = 5.0
 
 # Cost unit conversion factors of the cost calculator.

@@ -691,29 +691,10 @@ class EsdlAdapter(BaseAdapter):
 
         cost_info = esdl_asset.costInformation
 
-        # Extract per-asset discount rate (percentage, e.g. 5 for 5%).
-        # The ESDL schema stores discountRate as a plain float with no embedded unit.
-        # Values outside [0, 100] are rejected. Values in (0, 1) likely indicate a
-        # ratio (e.g. 0.05 instead of 5) and are warned about but stored as-is.
-        if hasattr(cost_info, "discountRate") and cost_info.discountRate is not None:
-            raw_rate = float(cost_info.discountRate)
-            if raw_rate < 0 or raw_rate > 100:
-                self.logger.warning(
-                    "Asset '%s' has discountRate=%s outside [0, 100]. "
-                    "Expected a percentage (e.g. 5 for 5%%). Skipping.",
-                    esdl_asset.name,
-                    raw_rate,
-                )
-            else:
-                if 0 < raw_rate < 1:
-                    self.logger.warning(
-                        "Asset '%s' has discountRate=%s which looks like a ratio "
-                        "rather than a percentage. Expected e.g. 5 for 5%%. "
-                        "Storing as-is; verify the ESDL source.",
-                        esdl_asset.name,
-                        raw_rate,
-                    )
-                costs["discount_rate"] = raw_rate
+        # Per-asset discount rate in percent (e.g. 5 for 5%)
+        discount_rate = self._read_discount_rate(esdl_asset.name, cost_info)
+        if discount_rate is not None:
+            costs["discount_rate"] = discount_rate
 
         # Mapping of ESDL cost fields to cost kind and asset dict key
         cost_mappings = {
@@ -735,6 +716,45 @@ class EsdlAdapter(BaseAdapter):
 
         self._warn_combined_cost_fields(esdl_asset, cost_info)
         return costs
+
+    def _read_discount_rate(self, asset_name: str, cost_info: esdl.CostInformation) -> float | None:
+        """Return the discount rate in percent, or None if unset or unusable."""
+        profile = getattr(cost_info, "discountRate", None)
+        if profile is None:
+            return None
+        if not isinstance(profile, esdl.SingleValue):
+            self.logger.warning(
+                "Asset '%s': discountRate of type %s is not supported (SingleValue only).",
+                asset_name,
+                type(profile).__name__,
+            )
+            return None
+        unit_spec = profile.profileQuantityAndUnit
+        if isinstance(unit_spec, esdl.QuantityAndUnitReference):
+            unit_spec = unit_spec.reference
+        # No unit is read as PERCENT; any other unit, including NONE, is skipped
+        if unit_spec is not None and unit_spec.unit is not esdl.UnitEnum.PERCENT:
+            self.logger.warning(
+                "Asset '%s': discountRate unit %s is not supported (PERCENT only).",
+                asset_name,
+                getattr(unit_spec.unit, "name", unit_spec.unit),
+            )
+            return None
+        rate = float(profile.value)
+        if not 0 <= rate <= 100:
+            self.logger.warning(
+                "Asset '%s': discountRate=%s is outside [0, 100] and is skipped.",
+                asset_name,
+                rate,
+            )
+            return None
+        if 0 < rate < 1:
+            self.logger.warning(
+                "Asset '%s': discountRate=%s looks like a ratio, not a percentage; kept as is.",
+                asset_name,
+                rate,
+            )
+        return rate
 
     def _convert_cost(
         self,
