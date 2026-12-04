@@ -185,5 +185,92 @@ class TestEsdlCostExtraction(unittest.TestCase):
         self.assertEqual(costs, {})
 
 
+class TestDiscountRateExtraction(unittest.TestCase):
+    """Test the per-asset discount rate on real pyESDL objects."""
+
+    def setUp(self) -> None:
+        self.adapter = EsdlAdapter()
+
+    @staticmethod
+    def _asset_with_rate(
+        value: float, unit: esdl.UnitEnum | None = esdl.UnitEnum.PERCENT
+    ) -> esdl.GenericProducer:
+        rate = esdl.SingleValue(value=value)
+        if unit is not None:
+            rate.profileQuantityAndUnit = esdl.QuantityAndUnitType(
+                physicalQuantity=esdl.PhysicalQuantityEnum.COST, unit=unit
+            )
+        return esdl.GenericProducer(
+            name="producer", costInformation=esdl.CostInformation(discountRate=rate)
+        )
+
+    def test_percent_single_value_is_read(self) -> None:
+        costs = self.adapter._extract_costs_from_esdl(self._asset_with_rate(5.0))
+        self.assertEqual(costs["discount_rate"], 5.0)
+
+    def test_single_value_without_unit_is_read_as_percent(self) -> None:
+        costs = self.adapter._extract_costs_from_esdl(self._asset_with_rate(5.0, unit=None))
+        self.assertEqual(costs["discount_rate"], 5.0)
+
+    def test_other_unit_is_skipped_with_warning(self) -> None:
+        with self.assertLogs(self.adapter.logger, level="WARNING") as logs:
+            costs = self.adapter._extract_costs_from_esdl(
+                self._asset_with_rate(5.0, esdl.UnitEnum.EURO)
+            )
+        self.assertNotIn("discount_rate", costs)
+        self.assertIn("PERCENT only", logs.output[0])
+
+    def test_rate_outside_percent_range_is_skipped_with_warning(self) -> None:
+        with self.assertLogs(self.adapter.logger, level="WARNING") as logs:
+            costs = self.adapter._extract_costs_from_esdl(self._asset_with_rate(150.0))
+        self.assertNotIn("discount_rate", costs)
+        self.assertIn("outside [0, 100]", logs.output[0])
+
+    def test_nan_rate_is_skipped_with_warning(self) -> None:
+        with self.assertLogs(self.adapter.logger, level="WARNING") as logs:
+            costs = self.adapter._extract_costs_from_esdl(self._asset_with_rate(float("nan")))
+        self.assertNotIn("discount_rate", costs)
+        self.assertIn("outside [0, 100]", logs.output[0])
+
+    def test_ratio_like_rate_is_kept_with_warning(self) -> None:
+        with self.assertLogs(self.adapter.logger, level="WARNING") as logs:
+            costs = self.adapter._extract_costs_from_esdl(self._asset_with_rate(0.05))
+        self.assertEqual(costs["discount_rate"], 0.05)
+        self.assertIn("looks like a ratio", logs.output[0])
+
+    def test_unit_reference_is_followed(self) -> None:
+        asset = self._asset_with_rate(5.0, unit=None)
+        unit = esdl.QuantityAndUnitType(unit=esdl.UnitEnum.EURO)
+        asset.costInformation.discountRate.profileQuantityAndUnit = esdl.QuantityAndUnitReference(
+            reference=unit
+        )
+        with self.assertLogs(self.adapter.logger, level="WARNING") as logs:
+            costs = self.adapter._extract_costs_from_esdl(asset)
+        self.assertNotIn("discount_rate", costs)
+        self.assertIn("PERCENT only", logs.output[0])
+
+    def test_unit_reference_to_percent_is_read(self) -> None:
+        asset = self._asset_with_rate(5.0, unit=None)
+        unit = esdl.QuantityAndUnitType(unit=esdl.UnitEnum.PERCENT)
+        asset.costInformation.discountRate.profileQuantityAndUnit = esdl.QuantityAndUnitReference(
+            reference=unit
+        )
+        self.assertEqual(self.adapter._extract_costs_from_esdl(asset)["discount_rate"], 5.0)
+
+    def test_profile_that_is_not_a_single_value_is_skipped_with_warning(self) -> None:
+        asset = esdl.GenericProducer(
+            name="producer",
+            costInformation=esdl.CostInformation(discountRate=esdl.InfluxDBProfile()),
+        )
+        with self.assertLogs(self.adapter.logger, level="WARNING") as logs:
+            costs = self.adapter._extract_costs_from_esdl(asset)
+        self.assertNotIn("discount_rate", costs)
+        self.assertIn("SingleValue only", logs.output[0])
+
+    def test_missing_discount_rate_is_not_set(self) -> None:
+        asset = esdl.GenericProducer(name="producer", costInformation=esdl.CostInformation())
+        self.assertNotIn("discount_rate", self.adapter._extract_costs_from_esdl(asset))
+
+
 if __name__ == "__main__":
     unittest.main()
