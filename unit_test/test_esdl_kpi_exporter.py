@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from esdl import esdl
+from esdl.esdl_handler import EnergySystemHandler
 
 # Test data constants
 _TEST_KPI_NAME_COST_BREAKDOWN = "High level cost breakdown"
@@ -19,6 +20,14 @@ _TEST_KPI_NAME_CO2_EMISSIONS = "CO2 emissions [g]"
 _TEST_KPI_NAME_CO2_PER_MWH = "CO2 emissions per MWh [g/MWh]"
 _TEST_KPI_NAME_ENERGY_EFFICIENCY = "Energy efficiency [-]"
 _TEST_KPI_NAME_ENERGY_BREAKDOWN_WH = "Energy breakdown [Wh]"
+_TEST_KPI_NAME_COST_BREAKDOWN_EUR = "High level cost breakdown [EUR]"
+_TEST_COST_BREAKDOWN_DESCRIPTION = (
+    "CAPEX (total) is a one-time investment in EUR. OPEX (yearly) is a cost per year in EUR."
+)
+_TEST_EXPORTER_LOGGER = "kpicalculator.reporting.esdl_kpi_exporter"
+_TEST_EFFICIENCY_WARNING_REASON = (
+    "Heat from a source not counted as production can make consumption exceed production."
+)
 
 
 def _create_mock_esdl_system() -> esdl.EnergySystem:
@@ -132,6 +141,7 @@ class TestEsdlKpiExporter(unittest.TestCase):
         expected_opex = self.mock_kpi_results["financials"]["opex"]["All"]
         self.assertAlmostEqual(float(capex_item.value), expected_capex, places=2)
         self.assertAlmostEqual(float(opex_item.value), expected_opex, places=2)
+        self.assertEqual(cost_kpi.quantityAndUnit.unit, esdl.UnitEnum.EURO)
 
     @patch("kpicalculator.reporting.esdl_kpi_exporter.EnergySystemHandler")
     def test_add_energy_kpis(self, _mock_handler):
@@ -158,6 +168,35 @@ class TestEsdlKpiExporter(unittest.TestCase):
         self.assertGreater(len(efficiency_kpis), 0, "Should add efficiency KPI")
 
     @patch("kpicalculator.reporting.esdl_kpi_exporter.EnergySystemHandler")
+    def test_add_energy_kpis_converts_joules_to_watt_hours(self, _mock_handler):
+        """Energy results arrive in joules and are exported in watt-hours."""
+        from kpicalculator.reporting.esdl_kpi_exporter import EsdlKpiExporter
+
+        # Arrange: 1 MW for 8760 h, as joules; distinct factors catch swapped labels.
+        one_mw_year_j = 1e6 * 8760 * 3600
+        energy = {
+            "consumption": one_mw_year_j,
+            "production": 2 * one_mw_year_j,
+            "demand": 3 * one_mw_year_j,
+            "efficiency": 0.5,
+        }
+        exporter = EsdlKpiExporter()
+        kpis = esdl.KPIs()
+
+        # Act
+        exporter._add_energy_kpis(kpis, energy)
+
+        # Assert
+        kpi_by_name = {kpi.name: kpi for kpi in kpis.kpi}
+        breakdown = kpi_by_name[_TEST_KPI_NAME_ENERGY_BREAKDOWN_WH]
+        self.assertEqual(
+            {item.label: item.value for item in breakdown.distribution.stringItem},
+            {"Consumption": 8.76e9, "Production": 1.752e10, "Demand": 2.628e10},
+        )
+        efficiency = kpi_by_name[_TEST_KPI_NAME_ENERGY_EFFICIENCY]
+        self.assertEqual(efficiency.distribution.stringItem[0].value, 0.5)
+
+    @patch("kpicalculator.reporting.esdl_kpi_exporter.EnergySystemHandler")
     def test_add_emission_kpis(self, _mock_handler):
         """Test _add_emission_kpis adds correct emission KPI structure."""
         from kpicalculator.reporting.esdl_kpi_exporter import EsdlKpiExporter
@@ -182,6 +221,110 @@ class TestEsdlKpiExporter(unittest.TestCase):
         )
         self.assertEqual(emission_kpi.quantityAndUnit.unit, esdl.UnitEnum.GRAM)
 
+    @patch("kpicalculator.reporting.esdl_kpi_exporter.EnergySystemHandler")
+    def test_per_mwh_kpis_declare_mega_watt_hour(self, _mock_handler):
+        """LCOE and CO2 intensity declare MWh as denominator; CO2 intensity goes from kg to g."""
+        from kpicalculator.reporting.esdl_kpi_exporter import EsdlKpiExporter
+
+        # Arrange
+        exporter = EsdlKpiExporter()
+        kpis = esdl.KPIs()
+
+        # Act
+        exporter._add_financial_kpis(kpis, self.mock_kpi_results["financials"])
+        exporter._add_emission_kpis(kpis, self.mock_kpi_results["emissions"])
+
+        # Assert
+        kpi_by_name = {kpi.name: kpi for kpi in kpis.kpi}
+        for name in (_TEST_KPI_NAME_LCOE, _TEST_KPI_NAME_CO2_PER_MWH):
+            with self.subTest(name=name):
+                quantity_and_unit = kpi_by_name[name].quantityAndUnit
+                self.assertEqual(quantity_and_unit.perUnit, esdl.UnitEnum.WATTHOUR)
+                self.assertEqual(quantity_and_unit.perMultiplier, esdl.MultiplierEnum.MEGA)
+        co2_item = kpi_by_name[_TEST_KPI_NAME_CO2_PER_MWH].distribution.stringItem[0]
+        self.assertAlmostEqual(co2_item.value, 2.4 * 1000)
+
+    def _export_and_reload(self, results):
+        """Export results, write the XML, load it again and return the area KPIs."""
+        from kpicalculator.reporting.esdl_kpi_exporter import EsdlKpiExporter
+
+        handler = EnergySystemHandler()
+        EsdlKpiExporter().export(results, handler.create_empty_energy_system("Test System"))
+        reloaded = EnergySystemHandler().load_from_string(handler.to_string())
+        return reloaded.instance[0].area.KPIs.kpi
+
+    def test_annual_kpis_and_description_after_reload(self):
+        """Annual KPIs carry perTimeUnit=YEAR in the XML; only cost breakdown has a description."""
+        # Arrange
+        results = {
+            **self.mock_kpi_results,
+            "financials": {**self.mock_kpi_results["financials"], "eac": 30000.0, "tco": 700000.0},
+        }
+
+        # Act
+        kpis = self._export_and_reload(results)
+
+        # Assert
+        units = {kpi.name: kpi.quantityAndUnit for kpi in kpis}
+        annual = {
+            _TEST_KPI_NAME_EAC,
+            _TEST_KPI_NAME_ENERGY_BREAKDOWN_WH,
+            _TEST_KPI_NAME_CO2_EMISSIONS,
+        }
+        self.assertLessEqual(annual, units.keys())
+        for name, quantity_and_unit in units.items():
+            with self.subTest(name=name):
+                expected = esdl.TimeUnitEnum.YEAR if name in annual else esdl.TimeUnitEnum.NONE
+                self.assertEqual(quantity_and_unit.perTimeUnit, expected)
+        self.assertEqual(units[_TEST_KPI_NAME_EAC].perUnit, esdl.UnitEnum.NONE)
+        descriptions = {kpi.name: kpi.description for kpi in kpis if kpi.description}
+        self.assertEqual(
+            descriptions, {_TEST_KPI_NAME_COST_BREAKDOWN_EUR: _TEST_COST_BREAKDOWN_DESCRIPTION}
+        )
+
+    @patch("kpicalculator.reporting.esdl_kpi_exporter.EnergySystemHandler")
+    def test_efficiency_within_rounding_tolerance_is_exported(self, _mock_handler):
+        """An efficiency at the limit of 1 + 1e-9 is exported unchanged, without a warning."""
+        from kpicalculator.reporting.esdl_kpi_exporter import EsdlKpiExporter
+
+        # Arrange
+        efficiency = 1 + 1e-9
+        exporter = EsdlKpiExporter()
+        kpis = esdl.KPIs()
+
+        # Act
+        with self.assertNoLogs(_TEST_EXPORTER_LOGGER, level="WARNING"):
+            exporter._add_energy_kpis(kpis, {"efficiency": efficiency})
+
+        # Assert
+        kpi_by_name = {kpi.name: kpi for kpi in kpis.kpi}
+        item = kpi_by_name[_TEST_KPI_NAME_ENERGY_EFFICIENCY].distribution.stringItem[0]
+        self.assertEqual(item.value, efficiency)
+
+    def test_efficiency_above_rounding_tolerance_is_omitted_with_warning(self):
+        """An efficiency above 1 + 1e-9 is left out of the ESDL but kept in the results."""
+        from kpicalculator.reporting.esdl_kpi_exporter import EsdlKpiExporter
+
+        # Arrange
+        efficiency = 1 + 2e-9
+        results = {"energy": {"production": 1e9, "efficiency": efficiency}}
+        expected_results = {"energy": dict(results["energy"])}
+        exporter = EsdlKpiExporter()
+        energy_system = self.create_mock_esdl_system()
+
+        # Act
+        with self.assertLogs(_TEST_EXPORTER_LOGGER, level="WARNING") as logs:
+            exporter.export(results, energy_system)
+
+        # Assert
+        names = [kpi.name for kpi in energy_system.instance[0].area.KPIs.kpi]
+        self.assertEqual(names, [_TEST_KPI_NAME_ENERGY_BREAKDOWN_WH])
+        self.assertEqual(len(logs.records), 1)
+        message = logs.records[0].getMessage()
+        self.assertIn(f"efficiency {efficiency} is above 1", message)
+        self.assertIn(_TEST_EFFICIENCY_WARNING_REASON, message)
+        self.assertEqual(results, expected_results)
+
     def test_export_file_mode(self):
         """Test export method in file mode saves to disk and returns True."""
         from kpicalculator.reporting.esdl_kpi_exporter import EsdlKpiExporter
@@ -198,7 +341,7 @@ class TestEsdlKpiExporter(unittest.TestCase):
             )
 
             # Assert
-            self.assertTrue(result)
+            self.assertIs(result, True)
             self.assertTrue(
                 Path(output_file).exists(), f"Output file {output_file} was not created."
             )
@@ -316,16 +459,6 @@ class TestEsdlKpiExporterSkipZero(unittest.TestCase):
         # Assert
         self.assertNotIn(_TEST_KPI_NAME_NPV, kpi_by_name)
 
-    def test__nonzero_npv__includes_npv_kpi(self) -> None:
-        # Arrange
-        results = {"financials": {"capex": {"All": 0.0}, "opex": {"All": 0.0}, "npv": 5000.0}}
-
-        # Act
-        kpi_by_name = self._export(results)
-
-        # Assert
-        self.assertIn(_TEST_KPI_NAME_NPV, kpi_by_name)
-
     def test__zero_lcoe__omits_lcoe_kpi(self) -> None:
         # Arrange
         results = {"financials": {"capex": {"All": 0.0}, "opex": {"All": 0.0}, "lcoe": 0.0}}
@@ -335,16 +468,6 @@ class TestEsdlKpiExporterSkipZero(unittest.TestCase):
 
         # Assert
         self.assertNotIn(_TEST_KPI_NAME_LCOE, kpi_by_name)
-
-    def test__nonzero_lcoe__includes_lcoe_kpi(self) -> None:
-        # Arrange
-        results = {"financials": {"capex": {"All": 0.0}, "opex": {"All": 0.0}, "lcoe": 0.05}}
-
-        # Act
-        kpi_by_name = self._export(results)
-
-        # Assert
-        self.assertIn(_TEST_KPI_NAME_LCOE, kpi_by_name)
 
     def test__zero_eac__omits_eac_kpi(self) -> None:
         # Arrange
@@ -412,17 +535,6 @@ class TestEsdlKpiExporterSkipZero(unittest.TestCase):
         # Assert
         self.assertNotIn(_TEST_KPI_NAME_CO2_EMISSIONS, kpi_by_name)
         self.assertNotIn(_TEST_KPI_NAME_CO2_PER_MWH, kpi_by_name)
-
-    def test__nonzero_emissions__includes_co2_kpis(self) -> None:
-        # Arrange
-        results = {"emissions": {"total": 500.0, "per_mwh": 1.2}}
-
-        # Act
-        kpi_by_name = self._export(results)
-
-        # Assert
-        self.assertIn(_TEST_KPI_NAME_CO2_EMISSIONS, kpi_by_name)
-        self.assertIn(_TEST_KPI_NAME_CO2_PER_MWH, kpi_by_name)
 
 
 if __name__ == "__main__":

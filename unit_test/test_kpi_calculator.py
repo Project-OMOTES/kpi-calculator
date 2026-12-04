@@ -3,7 +3,6 @@ import tempfile
 import unittest
 import uuid
 from pathlib import Path
-from typing import ClassVar
 
 import pandas as pd
 
@@ -17,10 +16,14 @@ from kpicalculator import KpiManager  # noqa: E402
 from kpicalculator.adapters.common_model import (  # noqa: E402
     Asset,
     AssetType,
+    ConversionKind,
     EnergySystem,
     TimeSeries,
 )
 from kpicalculator.calculators.financial_calculator import FinancialCalculator  # noqa: E402
+from kpicalculator.common.constants import COST_UNIT_FACTORS  # noqa: E402
+
+_FINANCIAL_LOGGER = "kpicalculator.calculators.financial_calculator"
 
 
 class NewKpiCalculatorTest(unittest.TestCase):
@@ -46,7 +49,7 @@ class NewKpiCalculatorTest(unittest.TestCase):
         # Check specific values (using ESDL costInformation only)
         self.assertAlmostEqual(
             results["financials"]["capex"]["All"],
-            107900.03,
+            107800.13,
             places=2,
             msg="Total CAPEX is incorrect",
         )
@@ -294,8 +297,8 @@ class DataFrameTimeSeriesTest(unittest.TestCase):
 class SimulatorFieldMappingTest(unittest.TestCase):
     """Test that simulator-core field names map to the correct KPI calculator categories.
 
-    Each test loads a DataFrame with a single simulator-core field name and asserts that
-    the corresponding KPI category (consumption, production, or conversion) is non-zero.
+    Each test loads DataFrames with simulator-core field names and checks the field
+    mapping, the field priority or which assets count as production.
 
     Asset IDs from Unit_test_ESDL.esdl:
       CONSUMER    a5243809-0077-46e5-a0ea-09aa486f5e96  GenericConsumer_a524
@@ -308,6 +311,10 @@ class SimulatorFieldMappingTest(unittest.TestCase):
     CONSUMER_ID = "a5243809-0077-46e5-a0ea-09aa486f5e96"
     PRODUCER_ID = "b98655e1-9e81-4878-875f-c1f946cc5d6c"
     CONVERSION_ID = "743b1ff1-0ee4-4c6c-ba5f-e7ebf169348c"
+    # POWER_W held constant is 876 MWh per year; the second value discounts it over the
+    # default 30 years at the default 5%.
+    ANNUAL_ENERGY_MWH = 876.0
+    DISCOUNTED_ENERGY_MWH = ANNUAL_ENERGY_MWH * sum(1.05**-year for year in range(1, 31))
 
     def setUp(self) -> None:
         self.esdl_file = str(DATA_DIR / "Unit_test_ESDL.esdl")
@@ -317,11 +324,18 @@ class SimulatorFieldMappingTest(unittest.TestCase):
         return pd.DataFrame(columns, index=index)
 
     def _load_and_calculate(self, asset_id: str, column_name: str) -> dict:
+        return self._load_columns_and_calculate({asset_id: {column_name: self.POWER_W}})
+
+    def _load_columns_and_calculate(self, power_by_column: dict[str, dict[str, float]]) -> dict:
+        """Load constant power per asset ID and column name, then calculate all KPIs."""
         kpi_manager = KpiManager()
         kpi_manager.load_from_esdl(
             self.esdl_file,
             timeseries_dataframes={
-                asset_id: self._make_dataframe({column_name: [self.POWER_W] * self.TIMESTEPS})
+                asset_id: self._make_dataframe(
+                    {column: [power] * self.TIMESTEPS for column, power in columns.items()}
+                )
+                for asset_id, columns in power_by_column.items()
             },
         )
         return kpi_manager.calculate_all_kpis()
@@ -334,6 +348,53 @@ class SimulatorFieldMappingTest(unittest.TestCase):
             0.0,
             "heat_power_primary must contribute to energy consumption",
         )
+
+    def test__heat_demand__maps_to_consumption_and_system_lcoe(self) -> None:
+        # Arrange
+        # The simulator reports a consumer's delivered heat only as heat_demand.
+
+        # Act
+        results = self._load_and_calculate(self.CONSUMER_ID, "heat_demand")
+
+        # Assert
+        self.assertAlmostEqual(
+            results["energy"]["consumption"], self.ANNUAL_ENERGY_MWH * 3.6e9, delta=1.0
+        )
+        self.assertAlmostEqual(
+            results["financials"]["lcoe"],
+            results["financials"]["npv"] / self.DISCOUNTED_ENERGY_MWH,
+        )
+
+    def test__thermal_consumption__takes_priority_over_heat_demand(self) -> None:
+        # Arrange
+        columns = {"heat_demand": 2 * self.POWER_W, "ThermalConsumption": self.POWER_W}
+
+        # Act
+        results = self._load_columns_and_calculate({self.CONSUMER_ID: columns})
+
+        # Assert
+        self.assertAlmostEqual(
+            results["energy"]["consumption"], self.ANNUAL_ENERGY_MWH * 3.6e9, delta=1.0
+        )
+
+    def test__gas_heater__counts_as_production_with_own_lcoe(self) -> None:
+        # Arrange
+        # 100 kW each: gas heater and producer supply heat, the consumer takes it
+        power_by_column = {
+            self.CONSUMER_ID: {"heat_demand": self.POWER_W},
+            self.PRODUCER_ID: {"heat_supplied": self.POWER_W},
+            self.CONVERSION_ID: {"heat_supplied": self.POWER_W},
+        }
+
+        # Act
+        results = self._load_columns_and_calculate(power_by_column)
+
+        # Assert
+        gas_heater = results["asset_financials"][self.CONVERSION_ID]
+        # Efficiency 0.5: production is 200 kW (producer plus gas heater), consumption 100 kW
+        self.assertAlmostEqual(results["energy"]["efficiency"], 0.5)
+        # GasHeater_743b has no discountRate in the ESDL, so the 5% default applies
+        self.assertAlmostEqual(gas_heater["lcoe"], gas_heater["npv"] / self.DISCOUNTED_ENERGY_MWH)
 
     def test__heat_power_secondary__maps_to_production(self) -> None:
         # heat_power_secondary is in PRODUCTION_FIELDS; load it on a PRODUCER asset
@@ -917,17 +978,6 @@ class FinancialCalculatorUnitBranchTest(unittest.TestCase):
     All tests are pure unit tests: no file I/O, no ESDL parsing, no network calls.
     """
 
-    # Unit conversion factors matching COST_UNIT_FACTORS in constants.py
-    _UNIT_CONVERSION: ClassVar[dict[str, float]] = {
-        "EUR/kW": 1.0 / 1_000,
-        "EUR/MW": 1.0 / 1_000_000,
-        "EUR/m": 1.0,
-        "EUR/km": 1.0 / 1_000,
-        "EUR/kWh": 1.0 / 3_600_000,
-        "EUR/MWh": 1.0 / 3_600_000_000,
-        "% OF CAPEX": 1.0 / 100,
-    }
-
     # Physically plausible reference values used throughout
     _POWER_W = 500_000.0  # 500 kW
     _LENGTH_M = 2_000.0  # 2 km pipe
@@ -940,7 +990,7 @@ class FinancialCalculatorUnitBranchTest(unittest.TestCase):
         return EnergySystem(
             name="Test System",
             assets=[asset],
-            unit_conversion=dict(self._UNIT_CONVERSION),
+            unit_conversion=dict(COST_UNIT_FACTORS),
         )
 
     def _make_asset(self, **kwargs) -> Asset:
@@ -967,6 +1017,17 @@ class FinancialCalculatorUnitBranchTest(unittest.TestCase):
     # _calculate_investment_cost                                           #
     # ------------------------------------------------------------------ #
 
+    def _assert_variable_cost_warning(self, asset: Asset, message: str) -> None:
+        """Assert the variable operational cost of ``asset`` is 0.0 with one warning ``message``."""
+        calc = FinancialCalculator(self._make_system(asset))
+
+        with self.assertLogs(_FINANCIAL_LOGGER, level="WARNING") as cm:
+            result = calc._calculate_variable_operational_cost(asset)
+
+        self.assertEqual(result, 0.0)
+        self.assertEqual(len(cm.output), 1)
+        self.assertIn(message, cm.output[0])
+
     def test_investment_cost_eur_kw(self) -> None:
         """EUR/kW investment cost scales linearly with asset power.
 
@@ -977,7 +1038,7 @@ class FinancialCalculatorUnitBranchTest(unittest.TestCase):
         asset = self._make_asset(investment_cost=self._COST_RATE, investment_cost_unit="EUR/kW")
         calc = FinancialCalculator(self._make_system(asset))
 
-        expected = self._COST_RATE * self._POWER_W * self._UNIT_CONVERSION["EUR/kW"]
+        expected = 100_000.0
         self.assertAlmostEqual(calc._calculate_investment_cost(asset), expected, places=4)
 
     def test_investment_cost_eur_mw(self) -> None:
@@ -986,7 +1047,7 @@ class FinancialCalculatorUnitBranchTest(unittest.TestCase):
         asset = self._make_asset(investment_cost=self._COST_RATE, investment_cost_unit="EUR/MW")
         calc = FinancialCalculator(self._make_system(asset))
 
-        expected = self._COST_RATE * self._POWER_W * self._UNIT_CONVERSION["EUR/MW"]
+        expected = 100.0
         self.assertAlmostEqual(calc._calculate_investment_cost(asset), expected, places=4)
 
     def test_investment_cost_eur_per_m(self) -> None:
@@ -995,7 +1056,7 @@ class FinancialCalculatorUnitBranchTest(unittest.TestCase):
         asset = self._make_asset(investment_cost=self._COST_RATE, investment_cost_unit="EUR/m")
         calc = FinancialCalculator(self._make_system(asset))
 
-        expected = self._COST_RATE * self._LENGTH_M * self._UNIT_CONVERSION["EUR/m"]
+        expected = 400_000.0
         self.assertAlmostEqual(calc._calculate_investment_cost(asset), expected, places=4)
 
     def test_investment_cost_eur_per_km(self) -> None:
@@ -1004,7 +1065,7 @@ class FinancialCalculatorUnitBranchTest(unittest.TestCase):
         asset = self._make_asset(investment_cost=self._COST_RATE, investment_cost_unit="EUR/km")
         calc = FinancialCalculator(self._make_system(asset))
 
-        expected = self._COST_RATE * self._LENGTH_M * self._UNIT_CONVERSION["EUR/km"]
+        expected = 400.0
         self.assertAlmostEqual(calc._calculate_investment_cost(asset), expected, places=4)
 
     def test_investment_cost_eur_m3(self) -> None:
@@ -1034,7 +1095,7 @@ class FinancialCalculatorUnitBranchTest(unittest.TestCase):
         asset = self._make_asset(installation_cost=self._COST_RATE, installation_cost_unit="EUR/kW")
         calc = FinancialCalculator(self._make_system(asset))
 
-        expected = self._COST_RATE * self._POWER_W * self._UNIT_CONVERSION["EUR/kW"]
+        expected = 100_000.0
         self.assertAlmostEqual(calc._calculate_installation_cost(asset), expected, places=4)
 
     def test_installation_cost_eur_per_km(self) -> None:
@@ -1043,7 +1104,7 @@ class FinancialCalculatorUnitBranchTest(unittest.TestCase):
         asset = self._make_asset(installation_cost=self._COST_RATE, installation_cost_unit="EUR/km")
         calc = FinancialCalculator(self._make_system(asset))
 
-        expected = self._COST_RATE * self._LENGTH_M * self._UNIT_CONVERSION["EUR/km"]
+        expected = 400.0
         self.assertAlmostEqual(calc._calculate_installation_cost(asset), expected, places=4)
 
     def test_installation_cost_eur_m3(self) -> None:
@@ -1077,7 +1138,7 @@ class FinancialCalculatorUnitBranchTest(unittest.TestCase):
         )
         calc = FinancialCalculator(self._make_system(asset))
 
-        expected = capex * opex_pct * self._UNIT_CONVERSION["% OF CAPEX"]
+        expected = 20.0
         self.assertAlmostEqual(calc._calculate_fixed_operational_cost(asset), expected, places=4)
 
     def test_fixed_operational_cost_eur_mw(self) -> None:
@@ -1089,51 +1150,26 @@ class FinancialCalculatorUnitBranchTest(unittest.TestCase):
         )
         calc = FinancialCalculator(self._make_system(asset))
 
-        expected = self._COST_RATE * self._POWER_W * self._UNIT_CONVERSION["EUR/MW"]
+        expected = 100.0
         self.assertAlmostEqual(calc._calculate_fixed_operational_cost(asset), expected, places=4)
 
     # ------------------------------------------------------------------ #
     # _calculate_variable_operational_cost                                 #
     # ------------------------------------------------------------------ #
 
-    def test_variable_operational_cost_eur_mwh_with_time_series(self) -> None:
-        """EUR/MWh variable operational cost integrates energy from the time series.
-
-        One year of 100 kW constant output at 10 EUR/MWh should give a positive
-        annual cost.  This confirms the time-series integration path is reached.
-        """
-
-        power_w = 100_000.0  # 100 kW
-        cost_rate = 10.0  # EUR/MWh
-        ts = self._make_hourly_time_series(power_w)
-        asset = self._make_asset(
-            variable_operational_cost=cost_rate,
-            variable_operational_cost_unit="EUR/MWh",
-            time_series={"key": ts},
-        )
-        calc = FinancialCalculator(self._make_system(asset))
-
-        result = calc._calculate_variable_operational_cost(asset)
-        self.assertGreater(result, 0.0)
-
     def test_variable_operational_cost_eur_kwh_with_time_series(self) -> None:
-        """EUR/kWh variable operational cost also integrates the time series.
-
-        EUR/kWh and EUR/MWh follow the same code path with different unit factors.
-        A non-zero result confirms both branches of the EUR/kWh | EUR/MWh condition
-        are reachable.
-        """
+        """0.01 EUR/kWh on one year of 100 kW supplied heat (876 000 kWh) costs 8760 EUR."""
 
         power_w = 100_000.0
         ts = self._make_hourly_time_series(power_w)
         asset = self._make_asset(
             variable_operational_cost=0.01,
             variable_operational_cost_unit="EUR/kWh",
-            time_series={"key": ts},
+            time_series={"heat_supplied": ts},
         )
         calc = FinancialCalculator(self._make_system(asset))
 
-        self.assertGreater(calc._calculate_variable_operational_cost(asset), 0.0)
+        self.assertAlmostEqual(calc._calculate_variable_operational_cost(asset), 8_760.0, places=6)
 
     def test_variable_operational_cost_no_time_series_returns_zero(self) -> None:
         """EUR/MWh variable operational cost returns 0.0 when no time series is present.
@@ -1152,39 +1188,45 @@ class FinancialCalculatorUnitBranchTest(unittest.TestCase):
         self.assertEqual(calc._calculate_variable_operational_cost(asset), 0.0)
 
     def test_variable_operational_cost_geothermal_cop_path(self) -> None:
-        """Geothermal assets with COP > 0 divide variable cost by COP.
+        """Geothermal variable costs are divided by a COP above zero.
 
-        A geothermal heat pump delivers more thermal energy than it consumes
-        electrically (COP > 1).  The variable cost per unit of consumed energy
-        must be scaled down by COP to reflect actual cost per delivered MWh.
-        A higher COP yields a lower cost for the same rate and energy output.
+        One year of 100 kW supplied heat is 876 MWh. Operational (10 EUR/MWh) and
+        maintenance (5 EUR/MWh) costs are both divided by the COP.
         """
         power_w = 100_000.0
         ts = self._make_hourly_time_series(power_w)
 
-        # Same cost rate and time series; only COP differs
         asset_cop2 = self._make_asset(
             asset_type=AssetType.GEOTHERMAL,
             cop=2.0,
             variable_operational_cost=10.0,
             variable_operational_cost_unit="EUR/MWh",
-            time_series={"key": ts},
+            variable_maintenance_cost=5.0,
+            variable_maintenance_cost_unit="EUR/MWh",
+            time_series={"heat_supplied": ts},
         )
-        asset_cop4 = self._make_asset(
+        calc2 = FinancialCalculator(self._make_system(asset_cop2))
+
+        self.assertAlmostEqual(
+            calc2._calculate_variable_operational_cost(asset_cop2), 4_380.0, places=6
+        )
+        self.assertAlmostEqual(
+            calc2._calculate_variable_maintenance_cost(asset_cop2), 2_190.0, places=6
+        )
+        # A geothermal asset without a COP is not divided
+        no_cop = self._make_asset(
             asset_type=AssetType.GEOTHERMAL,
-            cop=4.0,
+            cop=0.0,
             variable_operational_cost=10.0,
             variable_operational_cost_unit="EUR/MWh",
-            time_series={"key": ts},
+            time_series={"heat_supplied": ts},
         )
-
-        calc2 = FinancialCalculator(self._make_system(asset_cop2))
-        calc4 = FinancialCalculator(self._make_system(asset_cop4))
-
-        # Higher COP → lower variable cost (energy delivered per unit consumed is higher)
-        self.assertGreater(
-            calc2._calculate_variable_operational_cost(asset_cop2),
-            calc4._calculate_variable_operational_cost(asset_cop4),
+        self.assertAlmostEqual(
+            FinancialCalculator(self._make_system(no_cop))._calculate_variable_operational_cost(
+                no_cop
+            ),
+            8_760.0,
+            places=6,
         )
 
     # ------------------------------------------------------------------ #
@@ -1204,7 +1246,7 @@ class FinancialCalculatorUnitBranchTest(unittest.TestCase):
         )
         calc = FinancialCalculator(self._make_system(asset))
 
-        expected = capex * maint_pct * self._UNIT_CONVERSION["% OF CAPEX"]
+        expected = 30.0
         self.assertAlmostEqual(calc._calculate_fixed_maintenance_cost(asset), expected, places=4)
 
     def test_fixed_maintenance_cost_eur_mw(self) -> None:
@@ -1216,7 +1258,7 @@ class FinancialCalculatorUnitBranchTest(unittest.TestCase):
         )
         calc = FinancialCalculator(self._make_system(asset))
 
-        expected = self._COST_RATE * self._POWER_W * self._UNIT_CONVERSION["EUR/MW"]
+        expected = 100.0
         self.assertAlmostEqual(calc._calculate_fixed_maintenance_cost(asset), expected, places=4)
 
     # ------------------------------------------------------------------ #
@@ -1224,47 +1266,205 @@ class FinancialCalculatorUnitBranchTest(unittest.TestCase):
     # ------------------------------------------------------------------ #
 
     def test_variable_maintenance_cost_eur_mwh_with_time_series(self) -> None:
-        """EUR/MWh variable maintenance cost integrates energy from the time series.
+        """EUR/MWh variable maintenance cost is applied to supplied heat.
 
-        The variable maintenance path is structurally identical to variable OPEX;
-        this test confirms the separate maintenance method is also exercised.
+        Half a year at 50 kW and half at 150 kW is 876 MWh, so 5 EUR/MWh costs
+        4380 EUR. ``heat_supplied`` is priced although the mass flow and the
+        lower-priority ``Energy`` series are listed before it.
         """
-
-        power_w = 100_000.0
-        ts = self._make_hourly_time_series(power_w)
+        # Arrange
         asset = self._make_asset(
             variable_maintenance_cost=5.0,
             variable_maintenance_cost_unit="EUR/MWh",
-            time_series={"key": ts},
+            time_series={
+                "mass_flow": self._make_hourly_time_series(7.0),
+                "Energy": self._make_hourly_time_series(7_000.0),
+                "heat_supplied": TimeSeries(
+                    time_step=3_600.0, values=[50_000.0] * 4_380 + [150_000.0] * 4_380
+                ),
+            },
         )
         calc = FinancialCalculator(self._make_system(asset))
 
-        self.assertGreater(calc._calculate_variable_maintenance_cost(asset), 0.0)
+        # Act
+        result = calc._calculate_variable_maintenance_cost(asset)
 
-    def test_variable_maintenance_cost_geothermal_cop_path(self) -> None:
-        """Geothermal COP scaling also applies to variable maintenance cost.
+        # Assert
+        self.assertAlmostEqual(result, 4_380.0, places=6)
 
-        Both _calculate_variable_operational_cost and _calculate_variable_maintenance_cost
-        contain the geothermal COP branch independently.  This test covers the maintenance
-        version to ensure both are tested.
+    # ------------------------------------------------------------------ #
+    # Variable cost basis per asset kind                                   #
+    # ------------------------------------------------------------------ #
+
+    def test_variable_cost_uses_series_of_asset_cost_basis(self) -> None:
+        """Each asset kind is priced on its own series, whatever is listed first.
+
+        Every series has a different constant value, so the cost identifies the
+        series that was priced: 10 EUR/MWh on 100 kW is 8760 EUR/yr, and
+        10 EUR/Nm3 on 0.004 Nm3/s is 10 * 126 144 Nm3.
         """
-        power_w = 100_000.0
-        ts = self._make_hourly_time_series(power_w)
-        asset = self._make_asset(
-            asset_type=AssetType.GEOTHERMAL,
-            cop=3.0,
-            variable_maintenance_cost=5.0,
-            variable_maintenance_cost_unit="EUR/MWh",
-            time_series={"key": ts},
-        )
+        # Arrange
+        time_series = {
+            "mass_flow": self._make_hourly_time_series(7.0),
+            "heat_supplied": self._make_hourly_time_series(100_000.0),
+            "electricity_consumption": self._make_hourly_time_series(25_000.0),
+            "gas_consumption": self._make_hourly_time_series(0.004),
+        }
+        supplied_heat_eur = 8_760.0
+        electricity_eur = 2_190.0
+        gas_eur = 1_261_440.0
+        cases = [
+            (ConversionKind.GAS_HEATER, "EUR/Nm3", gas_eur),
+            (ConversionKind.CHP, "EUR/MWh", supplied_heat_eur),
+            (ConversionKind.ELECTRIC_BOILER, "EUR/MWh", electricity_eur),
+        ]
+
+        for kind, unit, expected in cases:
+            with self.subTest(kind=kind):
+                asset = self._make_asset(
+                    asset_type=AssetType.CONVERSION,
+                    conversion_kind=kind,
+                    variable_operational_cost=10.0,
+                    variable_operational_cost_unit=unit,
+                    time_series=time_series,
+                )
+                calc = FinancialCalculator(self._make_system(asset))
+
+                # Act
+                result = calc._calculate_variable_operational_cost(asset)
+
+                # Assert
+                self.assertAlmostEqual(result, expected, places=6)
+
+    def test_variable_cost_unsupported_asset_kind_logs_warning(self) -> None:
+        """Asset kinds without a cost basis get no energy-based cost, with a warning."""
+        # Arrange
+        cases = [
+            (AssetType.CONSUMER, "Consumer"),
+            (AssetType.PIPE, "Pipe"),
+            (AssetType.PUMP, "Pump"),
+        ]
+
+        for asset_type, kind_name in cases:
+            with self.subTest(asset_type=asset_type):
+                asset = self._make_asset(
+                    asset_type=asset_type,
+                    variable_operational_cost=10.0,
+                    variable_operational_cost_unit="EUR/MWh",
+                    time_series={
+                        "heat_supplied": self._make_hourly_time_series(100_000.0),
+                        "heat_demand": self._make_hourly_time_series(60_000.0),
+                    },
+                )
+                self._assert_variable_cost_warning(
+                    asset,
+                    "A variable operational cost in EUR/MWh is not supported for asset "
+                    f"'Test Asset' ({kind_name})",
+                )
+
+    def test_variable_cost_missing_series_logs_warning_without_fallback(self) -> None:
+        """An asset with only heat output is not priced on it unless heat is its basis."""
+        # Arrange
+        cases = [
+            (
+                ConversionKind.ELECTRIC_BOILER,
+                "EUR/MWh",
+                "It needs electricity used (one of: ElectricalConsumption, "
+                "electricity_consumption).",
+            ),
+            (
+                ConversionKind.GAS_HEATER,
+                "EUR/Nm3",
+                "It needs gas volume used (one of: gas_consumption).",
+            ),
+        ]
+
+        for kind, unit, needed in cases:
+            with self.subTest(kind=kind):
+                asset = self._make_asset(
+                    asset_type=AssetType.CONVERSION,
+                    conversion_kind=kind,
+                    variable_operational_cost=10.0,
+                    variable_operational_cost_unit=unit,
+                    time_series={"ThermalProduction": self._make_hourly_time_series(100_000.0)},
+                )
+                self._assert_variable_cost_warning(
+                    asset,
+                    "No time series for the variable operational cost of asset "
+                    f"'Test Asset'. {needed}",
+                )
+
+    def test_variable_cost_price_unit_not_fitting_basis_logs_warning(self) -> None:
+        """A price per MWh does not fit gas volume, nor a price per m3 supplied heat."""
+        # Arrange
+        cases = [
+            (
+                AssetType.CONVERSION,
+                ConversionKind.GAS_HEATER,
+                "EUR/MWh",
+                "gas volume used and needs a price in EUR/Nm3.",
+            ),
+            (
+                AssetType.PRODUCER,
+                None,
+                "EUR/Nm3",
+                "supplied heat and needs a price in EUR/kWh or EUR/MWh.",
+            ),
+        ]
+
+        for asset_type, kind, unit, needed in cases:
+            with self.subTest(kind=kind, unit=unit):
+                asset = self._make_asset(
+                    asset_type=asset_type,
+                    conversion_kind=kind,
+                    variable_operational_cost=10.0,
+                    variable_operational_cost_unit=unit,
+                    time_series={
+                        "heat_supplied": self._make_hourly_time_series(100_000.0),
+                        "gas_consumption": self._make_hourly_time_series(0.004),
+                    },
+                )
+                self._assert_variable_cost_warning(
+                    asset,
+                    f"A variable operational cost in {unit} does not fit asset 'Test Asset', "
+                    f"which is priced on {needed}",
+                )
+
+    def test_flat_variable_cost_of_consumer_is_kept(self) -> None:
+        """A flat amount needs no series, so it also applies without a cost basis."""
+        for unit in ("EUR", "EUR/yr"):
+            with self.subTest(unit=unit):
+                # Arrange
+                asset = self._make_asset(
+                    asset_type=AssetType.CONSUMER,
+                    variable_operational_cost=250.0,
+                    variable_operational_cost_unit=unit,
+                )
+                calc = FinancialCalculator(self._make_system(asset))
+
+                # Act
+                with self.assertNoLogs(_FINANCIAL_LOGGER, level="WARNING"):
+                    result = calc._calculate_variable_operational_cost(asset)
+
+                # Assert
+                self.assertEqual(result, 250.0)
+
+    def test_variable_cost_zero_price_logs_no_warning(self) -> None:
+        """A zero price is not reported, even for an asset without a cost basis."""
+        # Arrange
+        asset = self._make_asset(asset_type=AssetType.STORAGE)
         calc = FinancialCalculator(self._make_system(asset))
 
-        # With COP=3 the cost must be positive (COP > 0 branch executed)
-        self.assertGreater(calc._calculate_variable_maintenance_cost(asset), 0.0)
+        # Act
+        with self.assertNoLogs(_FINANCIAL_LOGGER, level="WARNING"):
+            result = calc._calculate_variable_operational_cost(asset)
+
+        # Assert
+        self.assertEqual(result, 0.0)
 
     def test_variable_maintenance_cost_no_time_series_returns_zero(self) -> None:
         """EUR/MWh variable maintenance cost returns 0.0 with no time series data."""
-
+        # Arrange
         asset = self._make_asset(
             variable_maintenance_cost=5.0,
             variable_maintenance_cost_unit="EUR/MWh",
@@ -1272,7 +1472,15 @@ class FinancialCalculatorUnitBranchTest(unittest.TestCase):
         )
         calc = FinancialCalculator(self._make_system(asset))
 
-        self.assertEqual(calc._calculate_variable_maintenance_cost(asset), 0.0)
+        # Act
+        with self.assertLogs(_FINANCIAL_LOGGER, level="WARNING") as cm:
+            result = calc._calculate_variable_maintenance_cost(asset)
+
+        # Assert
+        self.assertEqual(result, 0.0)
+        self.assertIn(
+            "No time series for the variable maintenance cost of asset 'Test Asset'", cm.output[0]
+        )
 
     def _assert_unsupported_unit_logs_warning(
         self, method_name: str, unit_field: str, unit_value: str, cost_field: str
@@ -1282,14 +1490,15 @@ class FinancialCalculatorUnitBranchTest(unittest.TestCase):
         asset = self._make_asset(**{cost_field: 5.0, unit_field: unit_value})
         calc = FinancialCalculator(self._make_system(asset))
 
-        logger_name = "kpicalculator.calculators.financial_calculator"
-        with self.assertLogs(logger_name, level="WARNING") as cm:
+        with self.assertLogs(_FINANCIAL_LOGGER, level="WARNING") as cm:
             result = getattr(calc, method_name)(asset)
 
         self.assertEqual(result, 0.0)
         self.assertEqual(len(cm.output), 1)
         self.assertIn("Unsupported unit", cm.output[0])
         self.assertIn(unit_value, cm.output[0])
+        # The warning names the cost, e.g. "variable maintenance cost"
+        self.assertIn(f"for {cost_field.replace('_', ' ')} on asset", cm.output[0])
 
     def test_unsupported_investment_cost_unit_logs_warning(self) -> None:
         """'% OF CAPEX' is valid for fixed ops/maintenance but not investment cost."""
@@ -1375,6 +1584,7 @@ class FinancialCalculatorUnitBranchTest(unittest.TestCase):
 
     def test_financial_calculator_zero_duration_returns_zero(self) -> None:
         """Variable cost with time_step=0 must not crash with ZeroDivisionError."""
+        # Arrange
         ts = TimeSeries(time_step=0.0, values=[100.0] * 10)
         asset = self._make_asset(
             variable_operational_cost=5.0,
@@ -1383,7 +1593,17 @@ class FinancialCalculatorUnitBranchTest(unittest.TestCase):
         )
         calc = FinancialCalculator(self._make_system(asset))
 
-        self.assertEqual(calc._calculate_variable_operational_cost(asset), 0.0)
+        # Act
+        with self.assertLogs(_FINANCIAL_LOGGER, level="WARNING") as cm:
+            result = calc._calculate_variable_operational_cost(asset)
+
+        # Assert
+        self.assertEqual(result, 0.0)
+        self.assertIn(
+            "Non-positive duration in time series 'heat_supplied' for the variable "
+            "operational cost of asset 'Test Asset'",
+            cm.output[0],
+        )
 
 
 class BaseAdapterValidationTest(unittest.TestCase):
@@ -1973,11 +2193,12 @@ class AssetFinancialBreakdownTest(unittest.TestCase):
         """lcoe is None for consumer, storage, transport, and conversion assets."""
         from kpicalculator.adapters.common_model import AssetType
 
-        for asset_type in (AssetType.CONSUMER, AssetType.STORAGE, AssetType.TRANSPORT):
+        types = (AssetType.CONSUMER, AssetType.STORAGE, AssetType.TRANSPORT, AssetType.CONVERSION)
+        for asset_type in types:
             with self.subTest(asset_type=asset_type):
                 system = self._make_system(asset_type=asset_type)
                 breakdown = FinancialCalculator(system).get_asset_financial_breakdown(
-                    system_lifetime=30.0
+                    system_lifetime=30.0, annual_energy_mwh_by_asset={"asset_1": 8_760.0}
                 )
                 self.assertIsNone(next(iter(breakdown.values()))["lcoe"])
 
@@ -2006,9 +2227,36 @@ class AssetFinancialBreakdownTest(unittest.TestCase):
         self.assertGreater(lcoe, 0.0)
 
     def test_npv_sum_matches_calculate_npv(self) -> None:
-        """Sum of per-asset NPVs equals FinancialCalculator.calculate_npv()."""
+        """Sum of per-asset NPVs equals FinancialCalculator.calculate_npv().
+
+        calculate_npv() multiplies per-size CAPEX prices by the size and adds nothing
+        for CAPEX in an unsupported unit.
+        """
 
         system = self._make_system()
+        system.unit_conversion = dict(COST_UNIT_FACTORS)
+        system.assets += [
+            Asset(
+                id="sized",
+                name="Sized",
+                asset_type=AssetType.PIPE,
+                power=500_000.0,
+                length=2_000.0,
+                investment_cost=200.0,
+                investment_cost_unit="EUR/kW",
+                installation_cost=10.0,
+                installation_cost_unit="EUR/m",
+            ),
+            Asset(
+                id="unsupported",
+                name="Unsupported",
+                asset_type=AssetType.PIPE,
+                investment_cost=7_000.0,
+                investment_cost_unit="EUR/yr",
+                installation_cost=3.0,
+                installation_cost_unit="% OF CAPEX",
+            ),
+        ]
         calc = FinancialCalculator(system)
         system_lifetime = 30.0
         discount_rate = 5.0
@@ -2018,6 +2266,9 @@ class AssetFinancialBreakdownTest(unittest.TestCase):
         npv_direct = calc.calculate_npv(system_lifetime, discount_rate)
 
         self.assertAlmostEqual(npv_from_breakdown, npv_direct, places=6)
+        # 100 000 flat + 100 000 per kW + 20 000 per m, and 5 000/yr of OPEX
+        discounted_opex = sum(5_000.0 / 1.05**year for year in range(1, 31))
+        self.assertAlmostEqual(npv_direct, 220_000.0 + discounted_opex, places=6)
 
     def test_eac_sum_matches_calculate_eac(self) -> None:
         """Sum of per-asset EACs equals FinancialCalculator.calculate_eac()."""
@@ -2247,11 +2498,8 @@ class PerAssetLcoeTest(unittest.TestCase):
         return kpi_manager, str(esdl_file)
 
     def test_lcoe_filled_for_producing_assets_with_energy(self) -> None:
-        """Producer assets with non-zero energy production get a non-None lcoe value."""
+        """Only the fixture's three producing assets with energy get a positive lcoe."""
 
-        # GenericConsumer asset — use a producer asset ID from the fixture if available,
-        # but the fixture may only have consumer assets. We verify the contract:
-        # if an asset IS a producer type AND has energy > 0, lcoe must not be None.
         esdl_file = DATA_DIR / "Unit_test_ESDL.esdl"
         kpi_manager = KpiManager()
         kpi_manager.load_from_esdl(
@@ -2259,40 +2507,14 @@ class PerAssetLcoeTest(unittest.TestCase):
         )
         results = kpi_manager.calculate_all_kpis(system_lifetime=30.0)
 
-        from kpicalculator.calculators.financial_calculator import PRODUCER_ASSET_TYPES
-
-        # For any producer asset that has a non-None, non-zero lcoe, verify it's positive
-        producer_ids = {
-            a.id for a in kpi_manager.energy_system.assets if a.asset_type in PRODUCER_ASSET_TYPES
+        ids = {
+            k.split("-")[0] for k, e in results["asset_financials"].items() if e["lcoe"] is not None
         }
-        for asset_id, entry in results["asset_financials"].items():
-            if asset_id in producer_ids and entry["lcoe"] is not None:
-                self.assertGreater(
-                    entry["lcoe"],
-                    0.0,
-                    f"LCOE for producer asset {asset_id} must be positive when set",
-                )
-
-    def test_lcoe_none_for_non_producing_assets(self) -> None:
-        """Non-producing assets (consumers, storage, transport) always have lcoe=None."""
-        esdl_file = DATA_DIR / "Unit_test_ESDL.esdl"
-        kpi_manager = KpiManager()
-        kpi_manager.load_from_esdl(
-            str(esdl_file), time_series_file=str(DATA_DIR / "power_timeseries.xml")
-        )
-        results = kpi_manager.calculate_all_kpis(system_lifetime=30.0)
-
-        from kpicalculator.calculators.financial_calculator import PRODUCER_ASSET_TYPES
-
-        producer_ids = {
-            a.id for a in kpi_manager.energy_system.assets if a.asset_type in PRODUCER_ASSET_TYPES
-        }
-        for asset_id, entry in results["asset_financials"].items():
-            if asset_id not in producer_ids:
-                self.assertIsNone(
-                    entry["lcoe"],
-                    f"Non-producing asset {asset_id} must have lcoe=None",
-                )
+        # GasHeater_743b, GenericProducer_b986, GeothermalSource_b230
+        self.assertEqual(ids, {"743b1ff1", "b98655e1", "b230a081"})
+        for entry in results["asset_financials"].values():
+            if entry["lcoe"] is not None:
+                self.assertGreater(entry["lcoe"], 0.0)
 
     def test_lcoe_none_when_no_time_series(self) -> None:
         """Without time series data, all assets have lcoe=None (zero energy production)."""

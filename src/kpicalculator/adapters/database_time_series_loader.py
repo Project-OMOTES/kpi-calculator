@@ -433,8 +433,8 @@ class DatabaseTimeSeriesLoader:
     ) -> dict[str, TimeSeries]:
         """Return the loaded series keyed in ESDL profile order.
 
-        Batching and the separate DataTable pass load profiles in a different order, but
-        consumers take an asset's first series as its primary one.
+        Batching and the separate DataTable pass load profiles in a different order; this
+        restores ESDL profile order.
         """
         ordered: dict[str, TimeSeries] = {}
         for key in planned_keys:

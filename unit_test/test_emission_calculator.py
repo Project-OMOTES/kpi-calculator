@@ -13,7 +13,13 @@ from __future__ import annotations
 import unittest
 import warnings
 
-from kpicalculator.adapters.common_model import Asset, AssetType, EnergySystem, TimeSeries
+from kpicalculator.adapters.common_model import (
+    Asset,
+    AssetType,
+    ConversionKind,
+    EnergySystem,
+    TimeSeries,
+)
 from kpicalculator.calculators.emission_calculator import EmissionCalculator
 
 # ---------------------------------------------------------------------------
@@ -199,6 +205,66 @@ class TestCalculateAssetEmissionsDurationZero(unittest.TestCase):
         result = calc._calculate_asset_emissions(asset)
 
         self.assertGreater(result, 0.0)
+
+
+# ---------------------------------------------------------------------------
+# Which series emissions are calculated from
+# ---------------------------------------------------------------------------
+
+
+class TestEmissionSeriesSelection(unittest.TestCase):
+    """CO2 does not follow the energy KPIs' consumption and production selection."""
+
+    def test_heat_demand_consumer_adds_no_emissions_but_is_in_denominator(self) -> None:
+        """heat_demand counts as consumed energy without adding consumer CO2.
+
+        The producer emits 876 MWh * 3.6 GJ/MWh * 0.05 kg/GJ = 157.68 kg. The
+        consumer has an emitting carrier too, so using its heat_demand for
+        emissions would double the total.
+        """
+        # Arrange
+        consumer = _make_asset(
+            asset_id="consumer-1",
+            asset_type=AssetType.CONSUMER,
+            time_series={"heat_demand": _hourly_ts(100_000.0)},
+        )
+        producer = _make_asset(
+            asset_id="producer-1",
+            asset_type=AssetType.PRODUCER,
+            time_series={"heat_supplied": _hourly_ts(100_000.0)},
+        )
+        calc = EmissionCalculator(_make_system([consumer, producer]))
+
+        # Act
+        total_tonnes = calc.get_total_emissions()
+        kg_per_mwh = calc.get_emissions_per_mwh()
+
+        # Assert
+        self.assertAlmostEqual(total_tonnes, 0.15768)
+        self.assertAlmostEqual(kg_per_mwh, 157.68 / 876.0)
+
+    def test_gas_heater_emissions_use_conversion_series(self) -> None:
+        """A gas heater counts as production but keeps the conversion CO2 basis.
+
+        25 kW electricity is 219 MWh * 3.6 GJ/MWh * 0.05 kg/GJ = 39.42 kg; the
+        100 kW supplied heat must not be used.
+        """
+        # Arrange
+        gas_heater = _make_asset(
+            asset_type=AssetType.CONVERSION,
+            time_series={
+                "heat_supplied": _hourly_ts(100_000.0),
+                "electricity_consumption": _hourly_ts(25_000.0),
+            },
+        )
+        gas_heater.conversion_kind = ConversionKind.GAS_HEATER
+        calc = EmissionCalculator(_make_system([gas_heater]))
+
+        # Act
+        total_tonnes = calc.get_total_emissions()
+
+        # Assert
+        self.assertAlmostEqual(total_tonnes, 0.03942)
 
 
 if __name__ == "__main__":

@@ -7,11 +7,14 @@ from pathlib import Path
 from esdl import esdl
 from esdl.esdl_handler import EnergySystemHandler
 
-from ..common.constants import TONS_TO_GRAMS
+from ..common.constants import KG_TO_GRAMS, SECONDS_PER_HOUR, TONS_TO_GRAMS
 from ..kpi_manager import EmissionResults, EnergyResults, FinancialResults, KpiResults
 from .base_exporter import BaseExporter
 
 logger = logging.getLogger(__name__)
+
+# Highest efficiency written to ESDL: 1 plus a rounding tolerance.
+_MAX_EXPORTED_EFFICIENCY = 1 + 1e-9
 
 
 class EsdlKpiExporter(BaseExporter):
@@ -24,8 +27,9 @@ class EsdlKpiExporter(BaseExporter):
     - File mode: Saves enhanced ESDL file to disk and returns success boolean
     - Data structure mode: Returns ESDL EnergySystem object with integrated KPIs
 
-    Note: This exporter does NOT perform any calculations. All KPI values must be
-    pre-calculated by the appropriate calculator classes.
+    Note: This exporter converts units, omits KPIs whose zero value means missing data,
+    and omits an efficiency above 1. All KPI values must be pre-calculated by the
+    appropriate calculator classes.
 
     .. note::
         This is an internal class, not part of the public API. Use
@@ -169,7 +173,14 @@ class EsdlKpiExporter(BaseExporter):
             items = [("CAPEX (total)", capex_all), ("OPEX (yearly)", opex_all)]
 
             kpi = self._create_distribution_kpi(
-                "High level cost breakdown [EUR]", "COST", "EURO", items
+                "High level cost breakdown [EUR]",
+                "COST",
+                "EURO",
+                items,
+                description=(
+                    "CAPEX (total) is a one-time investment in EUR. "
+                    "OPEX (yearly) is a cost per year in EUR."
+                ),
             )
             kpis.kpi.append(kpi)
 
@@ -183,7 +194,12 @@ class EsdlKpiExporter(BaseExporter):
         if "lcoe" in cost_data and cost_data["lcoe"] != 0.0:
             items = [("LCOE", cost_data["lcoe"])]
             kpi = self._create_distribution_kpi(
-                "Levelized Cost of Energy [EUR/MWh]", "COST", "EURO", items, per_unit="WATTHOUR"
+                "Levelized Cost of Energy [EUR/MWh]",
+                "COST",
+                "EURO",
+                items,
+                per_unit="WATTHOUR",
+                per_multiplier="MEGA",
             )
             kpis.kpi.append(kpi)
 
@@ -191,7 +207,7 @@ class EsdlKpiExporter(BaseExporter):
         if "eac" in cost_data and cost_data["eac"] != 0.0:
             items = [("EAC", cost_data["eac"])]
             kpi = self._create_distribution_kpi(
-                "Equivalent Annual Cost [EUR/yr]", "COST", "EURO", items, per_unit="YEAR"
+                "Equivalent Annual Cost [EUR/yr]", "COST", "EURO", items, per_time_unit="YEAR"
             )
             kpis.kpi.append(kpi)
 
@@ -211,29 +227,49 @@ class EsdlKpiExporter(BaseExporter):
 
         Args:
             kpis: ESDL KPIs container to add energy KPIs to
-            energy_data: Pre-calculated energy results with consumption, production, demand,
-                efficiency
+            energy_data: Pre-calculated energy results with consumption, production and demand
+                in joules per year (exported in watt-hours per year), and efficiency
         """
         # Energy breakdown — only include non-zero values (zero means no time series matched)
         energy_items = []
         if "consumption" in energy_data and energy_data["consumption"] != 0.0:
-            energy_items.append(("Consumption", energy_data["consumption"]))
+            energy_items.append(("Consumption", energy_data["consumption"] / SECONDS_PER_HOUR))
         if "production" in energy_data and energy_data["production"] != 0.0:
-            energy_items.append(("Production", energy_data["production"]))
+            energy_items.append(("Production", energy_data["production"] / SECONDS_PER_HOUR))
         if "demand" in energy_data and energy_data["demand"] != 0.0:
-            energy_items.append(("Demand", energy_data["demand"]))
+            energy_items.append(("Demand", energy_data["demand"] / SECONDS_PER_HOUR))
 
         if energy_items:
             kpi = self._create_distribution_kpi(
-                "Energy breakdown [Wh]", "ENERGY", "WATTHOUR", energy_items
+                "Energy breakdown [Wh]", "ENERGY", "WATTHOUR", energy_items, per_time_unit="YEAR"
             )
             kpis.kpi.append(kpi)
 
-        # Energy efficiency — omit when zero (means production data was unavailable)
-        if "efficiency" in energy_data and energy_data["efficiency"] != 0.0:
-            items = [("System Efficiency", energy_data["efficiency"])]
-            kpi = self._create_distribution_kpi("Energy efficiency [-]", "ENERGY", "NONE", items)
-            kpis.kpi.append(kpi)
+        self._add_efficiency_kpi(kpis, energy_data.get("efficiency", 0.0))
+
+    def _add_efficiency_kpi(self, kpis: esdl.KPIs, efficiency: float) -> None:
+        """Add the energy efficiency KPI to the ESDL KPIs container.
+
+        Nothing is added for zero, which means production data was unavailable. An
+        efficiency above ``_MAX_EXPORTED_EFFICIENCY`` is not exported and logs a warning.
+
+        Args:
+            kpis: ESDL KPIs container to add the KPI to
+            efficiency: Consumption divided by production
+        """
+        if efficiency == 0.0:
+            return
+        if efficiency > _MAX_EXPORTED_EFFICIENCY:
+            logger.warning(
+                "Energy efficiency KPI omitted from ESDL: efficiency %s is above 1. "
+                "Heat from a source not counted as production can make consumption "
+                "exceed production.",
+                efficiency,
+            )
+            return
+        items = [("System Efficiency", efficiency)]
+        kpi = self._create_distribution_kpi("Energy efficiency [-]", "ENERGY", "NONE", items)
+        kpis.kpi.append(kpi)
 
     def _add_emission_kpis(self, kpis: esdl.KPIs, emission_data: EmissionResults) -> None:
         """Add emission-related KPIs to the ESDL KPIs container.
@@ -250,16 +286,23 @@ class EsdlKpiExporter(BaseExporter):
             # Convert to grams for ESDL
             total_grams = emission_data["total"] * TONS_TO_GRAMS
             items = [("Total CO2 Emissions", total_grams)]
-            kpi = self._create_distribution_kpi("CO2 emissions [g]", "EMISSION", "GRAM", items)
+            kpi = self._create_distribution_kpi(
+                "CO2 emissions [g]", "EMISSION", "GRAM", items, per_time_unit="YEAR"
+            )
             kpis.kpi.append(kpi)
 
         # Emissions per MWh — omit when zero (means no emission factors or no energy data)
         if "per_mwh" in emission_data and emission_data["per_mwh"] != 0.0:
             # Convert to g/MWh
-            per_mwh_grams = emission_data["per_mwh"] * TONS_TO_GRAMS
+            per_mwh_grams = emission_data["per_mwh"] * KG_TO_GRAMS
             items = [("CO2 per MWh", per_mwh_grams)]
             kpi = self._create_distribution_kpi(
-                "CO2 emissions per MWh [g/MWh]", "EMISSION", "GRAM", items, per_unit="WATTHOUR"
+                "CO2 emissions per MWh [g/MWh]",
+                "EMISSION",
+                "GRAM",
+                items,
+                per_unit="WATTHOUR",
+                per_multiplier="MEGA",
             )
             kpis.kpi.append(kpi)
 
@@ -270,6 +313,9 @@ class EsdlKpiExporter(BaseExporter):
         unit: str,
         items: list[tuple[str, float]],
         per_unit: str | None = None,
+        per_multiplier: str | None = None,
+        per_time_unit: str | None = None,
+        description: str | None = None,
     ) -> esdl.DistributionKPI:
         """Create an ESDL DistributionKPI element with labeled data points.
 
@@ -283,6 +329,9 @@ class EsdlKpiExporter(BaseExporter):
             unit: Primary unit for the values (e.g., "EURO", "WATTHOUR")
             items: List of (label, value) tuples for the distribution
             per_unit: Optional unit for compound measures (e.g., "WATTHOUR" for EUR/MWh)
+            per_multiplier: Optional multiplier of per_unit (e.g., "MEGA" for EUR/MWh)
+            per_time_unit: Optional time basis of the values (e.g., "YEAR" for EUR/yr)
+            description: Optional free-text explanation of the KPI
 
         Returns:
             Configured ESDL DistributionKPI with StringLabelDistribution containing
@@ -291,15 +340,27 @@ class EsdlKpiExporter(BaseExporter):
         kpi = esdl.DistributionKPI()
         kpi.id = str(uuid.uuid4())
         kpi.name = name
+        if description:
+            kpi.description = description
 
         # Set quantity and unit
         kpi.quantityAndUnit = esdl.QuantityAndUnitType()
-        kpi.quantityAndUnit.physicalQuantity = self._get_physical_quantity_enum(physical_quantity)
-        kpi.quantityAndUnit.unit = self._get_unit_enum(unit)
+        kpi.quantityAndUnit.physicalQuantity = self._get_enum(
+            esdl.PhysicalQuantityEnum, physical_quantity, "physical quantity"
+        )
+        kpi.quantityAndUnit.unit = self._get_enum(esdl.UnitEnum, unit, "unit")
 
         # Set per unit if specified
         if per_unit:
-            kpi.quantityAndUnit.perUnit = self._get_unit_enum(per_unit)
+            kpi.quantityAndUnit.perUnit = self._get_enum(esdl.UnitEnum, per_unit, "unit")
+        if per_multiplier:
+            kpi.quantityAndUnit.perMultiplier = self._get_enum(
+                esdl.MultiplierEnum, per_multiplier, "multiplier"
+            )
+        if per_time_unit:
+            kpi.quantityAndUnit.perTimeUnit = self._get_enum(
+                esdl.TimeUnitEnum, per_time_unit, "time unit"
+            )
 
         # Create distribution
         kpi.distribution = esdl.StringLabelDistribution()
@@ -311,39 +372,22 @@ class EsdlKpiExporter(BaseExporter):
 
         return kpi
 
-    def _get_physical_quantity_enum(self, quantity_name: str) -> esdl.PhysicalQuantityEnum:
-        """Convert string to ESDL PhysicalQuantityEnum with error handling.
+    @staticmethod
+    def _get_enum(enum: object, name: str, label: str) -> object:
+        """Look up an ESDL enum member by name.
 
         Args:
-            quantity_name: String name of physical quantity (e.g., "COST", "ENERGY")
-
-        Returns:
-            Corresponding ESDL PhysicalQuantityEnum member
-
-        Raises:
-            ValueError: If quantity_name is not a valid ESDL physical quantity
-        """
-        try:
-            return getattr(esdl.PhysicalQuantityEnum, quantity_name)
-        except AttributeError as e:
-            raise ValueError(f"Invalid ESDL physical quantity: {quantity_name}") from e
-
-    def _get_unit_enum(self, unit_name: str) -> esdl.UnitEnum:
-        """Convert string to ESDL UnitEnum with error handling.
-
-        Args:
-            unit_name: String name of unit (e.g., "EURO", "WATTHOUR", "GRAM")
-
-        Returns:
-            Corresponding ESDL UnitEnum member
+            enum: pyecore enum, e.g. ``esdl.UnitEnum``
+            name: Member name, e.g. "EURO", "MEGA", "YEAR"
+            label: Description used in the error message, e.g. "unit"
 
         Raises:
-            ValueError: If unit_name is not a valid ESDL unit
+            ValueError: If the enum has no member with this name
         """
         try:
-            return getattr(esdl.UnitEnum, unit_name)
+            return getattr(enum, name)
         except AttributeError as e:
-            raise ValueError(f"Invalid ESDL unit: {unit_name}") from e
+            raise ValueError(f"Invalid ESDL {label}: {name}") from e
 
     def _create_string_item(self, label: str, value: float) -> esdl.StringItem:
         """Create an ESDL StringItem for labeled distribution data.

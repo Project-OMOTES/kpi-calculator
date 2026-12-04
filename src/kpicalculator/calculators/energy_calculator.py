@@ -60,7 +60,7 @@ class EnergyCalculator:
         total_production = 0.0
 
         for asset in self.energy_system.assets:
-            if asset.asset_type in [AssetType.PRODUCER, AssetType.GEOTHERMAL]:
+            if asset.counts_as_production:
                 total_production += self._calculate_asset_energy_production(asset)
 
         return total_production
@@ -68,8 +68,15 @@ class EnergyCalculator:
     def calculate_system_efficiency(self) -> float:
         """Calculate overall system efficiency.
 
+        Efficiency is consumer consumption divided by counted production. It can
+        exceed 1 when heat reaches consumers from a source that is not counted,
+        such as the electricity of a water-to-water heat pump or net storage
+        discharge. The Python result keeps the computed value; the ESDL export
+        omits the efficiency KPI and logs a warning when it is above 1 (rounding
+        tolerance 1e-9).
+
         Returns:
-            System efficiency as a ratio (0-1)
+            System efficiency as a ratio, or 0.0 when production is zero or negative
         """
         production = self.get_total_energy_production_per_year()
         consumption = self.get_total_energy_consumption_per_year()
@@ -169,7 +176,7 @@ class EnergyCalculator:
         """Calculate annual energy production for a single producing asset.
 
         Args:
-            asset: Producing asset (PRODUCER or GEOTHERMAL type).
+            asset: Asset that counts as production (``Asset.counts_as_production``).
 
         Returns:
             Energy production in joules per year, or 0.0 if no time series data.

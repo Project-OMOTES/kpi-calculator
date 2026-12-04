@@ -48,9 +48,8 @@ def calculate_kpis(
 ) -> KpiResults:
     """Calculate KPIs from an ESDL file with optional time series data.
 
-    Cost data is extracted from ESDL ``costInformation`` elements. Cost unit
-    conversion factors (EUR/kW, EUR/MW, etc.) are built-in; see
-    ``kpicalculator.common.constants.COST_UNIT_FACTORS`` for the full list.
+    Cost data is extracted from ESDL ``costInformation`` elements. The supported
+    ESDL cost units are described under "Cost Units" in the Input Reference.
 
     Args:
         esdl_file: Path to ESDL file.
