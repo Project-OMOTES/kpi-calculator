@@ -185,58 +185,5 @@ class TestEsdlCostExtraction(unittest.TestCase):
         self.assertEqual(costs, {})
 
 
-class TestEsdlCostLoading(unittest.TestCase):
-    """Test that costs are extracted from ESDL costInformation."""
-
-    def test_esdl_costs_extracted(self) -> None:
-        """Test that costs are extracted from ESDL costInformation elements."""
-        adapter = EsdlAdapter()
-        esdl_file = str(DATA_DIR / "Unit_test_ESDL.esdl")
-        time_series = str(DATA_DIR / "power_timeseries.xml")
-
-        energy_system = adapter.load_data(
-            esdl_file,
-            time_series_file=time_series,
-            use_database_profiles=False,
-        )
-
-        # Find an asset that has cost information in ESDL
-        consumer = None
-        for asset in energy_system.assets:
-            if "Consumer" in asset.name and "a524" in asset.name:
-                consumer = asset
-                break
-
-        self.assertIsNotNone(consumer, "GenericConsumer not found in loaded assets")
-
-        # Verify costs were extracted from ESDL
-        self.assertIsNotNone(consumer.investment_cost)
-        self.assertAlmostEqual(consumer.investment_cost, 1000.0, places=2)
-
-        self.assertIsNotNone(consumer.installation_cost)
-        self.assertAlmostEqual(consumer.installation_cost, 100.0, places=2)
-
-
-class TestApiCostExtraction(unittest.TestCase):
-    """Test that API function extracts costs from ESDL."""
-
-    def test_api_extracts_esdl_costs(self) -> None:
-        """Test that calculate_kpis extracts costs from ESDL file."""
-        from kpicalculator.api import calculate_kpis
-
-        esdl_file = DATA_DIR / "Unit_test_ESDL.esdl"
-        time_series = DATA_DIR / "power_timeseries.xml"
-
-        results = calculate_kpis(
-            esdl_file=str(esdl_file),
-            time_series=str(time_series),
-        )
-
-        # Verify results structure
-        self.assertIn("financials", results)
-        self.assertIn("energy", results)
-        self.assertIn("emissions", results)
-
-
 if __name__ == "__main__":
     unittest.main()

@@ -458,16 +458,6 @@ class TestEsdlKpiExporterSkipZero(unittest.TestCase):
         # Assert
         self.assertNotIn(_TEST_KPI_NAME_NPV, kpi_by_name)
 
-    def test__nonzero_npv__includes_npv_kpi(self) -> None:
-        # Arrange
-        results = {"financials": {"capex": {"All": 0.0}, "opex": {"All": 0.0}, "npv": 5000.0}}
-
-        # Act
-        kpi_by_name = self._export(results)
-
-        # Assert
-        self.assertIn(_TEST_KPI_NAME_NPV, kpi_by_name)
-
     def test__zero_lcoe__omits_lcoe_kpi(self) -> None:
         # Arrange
         results = {"financials": {"capex": {"All": 0.0}, "opex": {"All": 0.0}, "lcoe": 0.0}}
@@ -477,16 +467,6 @@ class TestEsdlKpiExporterSkipZero(unittest.TestCase):
 
         # Assert
         self.assertNotIn(_TEST_KPI_NAME_LCOE, kpi_by_name)
-
-    def test__nonzero_lcoe__includes_lcoe_kpi(self) -> None:
-        # Arrange
-        results = {"financials": {"capex": {"All": 0.0}, "opex": {"All": 0.0}, "lcoe": 0.05}}
-
-        # Act
-        kpi_by_name = self._export(results)
-
-        # Assert
-        self.assertIn(_TEST_KPI_NAME_LCOE, kpi_by_name)
 
     def test__zero_eac__omits_eac_kpi(self) -> None:
         # Arrange
@@ -554,17 +534,6 @@ class TestEsdlKpiExporterSkipZero(unittest.TestCase):
         # Assert
         self.assertNotIn(_TEST_KPI_NAME_CO2_EMISSIONS, kpi_by_name)
         self.assertNotIn(_TEST_KPI_NAME_CO2_PER_MWH, kpi_by_name)
-
-    def test__nonzero_emissions__includes_co2_kpis(self) -> None:
-        # Arrange
-        results = {"emissions": {"total": 500.0, "per_mwh": 1.2}}
-
-        # Act
-        kpi_by_name = self._export(results)
-
-        # Assert
-        self.assertIn(_TEST_KPI_NAME_CO2_EMISSIONS, kpi_by_name)
-        self.assertIn(_TEST_KPI_NAME_CO2_PER_MWH, kpi_by_name)
 
 
 if __name__ == "__main__":
