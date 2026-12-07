@@ -717,6 +717,22 @@ class EsdlAdapter(BaseAdapter):
         self._warn_combined_cost_fields(esdl_asset, cost_info)
         return costs
 
+    @staticmethod
+    def _unsupported_percent_fields(unit_spec: esdl.QuantityAndUnitType) -> list[str]:
+        """Return the unit fields that stop a value being a plain annual percentage."""
+        unsupported = []
+        if unit_spec.unit is not esdl.UnitEnum.PERCENT:
+            unsupported.append(f"unit={unit_spec.unit.name}")
+        if unit_spec.perUnit is not esdl.UnitEnum.NONE:
+            unsupported.append(f"perUnit={unit_spec.perUnit.name}")
+        if unit_spec.multiplier is not esdl.MultiplierEnum.NONE:
+            unsupported.append(f"multiplier={unit_spec.multiplier.name}")
+        if unit_spec.perMultiplier is not esdl.MultiplierEnum.NONE:
+            unsupported.append(f"perMultiplier={unit_spec.perMultiplier.name}")
+        if unit_spec.perTimeUnit not in (esdl.TimeUnitEnum.NONE, esdl.TimeUnitEnum.YEAR):
+            unsupported.append(f"perTimeUnit={unit_spec.perTimeUnit.name}")
+        return unsupported
+
     def _read_discount_rate(self, asset_name: str, cost_info: esdl.CostInformation) -> float | None:
         """Return the discount rate in percent, or None if unset or unusable."""
         profile = getattr(cost_info, "discountRate", None)
@@ -732,14 +748,18 @@ class EsdlAdapter(BaseAdapter):
         unit_spec = profile.profileQuantityAndUnit
         if isinstance(unit_spec, esdl.QuantityAndUnitReference):
             unit_spec = unit_spec.reference
-        # No unit is read as PERCENT; any other unit, including NONE, is skipped
-        if unit_spec is not None and unit_spec.unit is not esdl.UnitEnum.PERCENT:
-            self.logger.warning(
-                "Asset '%s': discountRate unit %s is not supported (PERCENT only).",
-                asset_name,
-                getattr(unit_spec.unit, "name", unit_spec.unit),
-            )
-            return None
+        # No unit is read as plain PERCENT. Otherwise only an annual percentage is
+        # accepted: no perUnit or multipliers, and perTimeUnit NONE or YEAR.
+        if unit_spec is not None:
+            unsupported = self._unsupported_percent_fields(unit_spec)
+            if unsupported:
+                self.logger.warning(
+                    "Asset '%s': discountRate skipped, only an annual percentage is supported "
+                    "(found %s); the default rate is used.",
+                    asset_name,
+                    ", ".join(unsupported),
+                )
+                return None
         rate = float(profile.value)
         if not 0 <= rate <= 100:
             self.logger.warning(

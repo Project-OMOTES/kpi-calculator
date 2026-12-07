@@ -218,7 +218,45 @@ class TestDiscountRateExtraction(unittest.TestCase):
                 self._asset_with_rate(5.0, esdl.UnitEnum.EURO)
             )
         self.assertNotIn("discount_rate", costs)
-        self.assertIn("PERCENT only", logs.output[0])
+        self.assertIn("only an annual percentage", logs.output[0])
+
+    def _asset_with_percent_fields(self, **fields: object) -> esdl.GenericProducer:
+        asset = self._asset_with_rate(5.0)
+        for name, value in fields.items():
+            setattr(asset.costInformation.discountRate.profileQuantityAndUnit, name, value)
+        return asset
+
+    def test_percent_per_year_is_read(self) -> None:
+        asset = self._asset_with_percent_fields(perTimeUnit=esdl.TimeUnitEnum.YEAR)
+        self.assertEqual(self.adapter._extract_costs_from_esdl(asset)["discount_rate"], 5.0)
+
+    def test_non_annual_or_scaled_percent_is_skipped_with_warning(self) -> None:
+        cases = {
+            "perTimeUnit=MONTH": {"perTimeUnit": esdl.TimeUnitEnum.MONTH},
+            "perUnit=WATT": {"perUnit": esdl.UnitEnum.WATT},
+            "multiplier=KILO": {"multiplier": esdl.MultiplierEnum.KILO},
+            "perMultiplier=MEGA": {"perMultiplier": esdl.MultiplierEnum.MEGA},
+        }
+        for expected, fields in cases.items():
+            with self.subTest(expected), self.assertLogs(self.adapter.logger, "WARNING") as logs:
+                costs = self.adapter._extract_costs_from_esdl(
+                    self._asset_with_percent_fields(**fields)
+                )
+                self.assertNotIn("discount_rate", costs)
+                self.assertIn(expected, logs.output[0])
+
+    def test_unit_reference_to_monthly_percent_is_skipped_with_warning(self) -> None:
+        asset = self._asset_with_rate(5.0, unit=None)
+        unit = esdl.QuantityAndUnitType(
+            unit=esdl.UnitEnum.PERCENT, perTimeUnit=esdl.TimeUnitEnum.MONTH
+        )
+        asset.costInformation.discountRate.profileQuantityAndUnit = esdl.QuantityAndUnitReference(
+            reference=unit
+        )
+        with self.assertLogs(self.adapter.logger, level="WARNING") as logs:
+            costs = self.adapter._extract_costs_from_esdl(asset)
+        self.assertNotIn("discount_rate", costs)
+        self.assertIn("perTimeUnit=MONTH", logs.output[0])
 
     def test_rate_outside_percent_range_is_skipped_with_warning(self) -> None:
         with self.assertLogs(self.adapter.logger, level="WARNING") as logs:
@@ -247,7 +285,7 @@ class TestDiscountRateExtraction(unittest.TestCase):
         with self.assertLogs(self.adapter.logger, level="WARNING") as logs:
             costs = self.adapter._extract_costs_from_esdl(asset)
         self.assertNotIn("discount_rate", costs)
-        self.assertIn("PERCENT only", logs.output[0])
+        self.assertIn("only an annual percentage", logs.output[0])
 
     def test_unit_reference_to_percent_is_read(self) -> None:
         asset = self._asset_with_rate(5.0, unit=None)
