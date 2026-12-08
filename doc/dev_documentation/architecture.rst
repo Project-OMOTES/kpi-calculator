@@ -99,7 +99,7 @@ Asset
        variable_maintenance_cost_unit: str = "EUR/MWh"
 
        # Lifecycle
-       technical_lifetime: float = 40.0   # years
+       technical_lifetime: float = 30.0   # years
        discount_rate: float = 5.0         # percent
        emission_factor: float = 0.0       # kg CO2/GJ
 
@@ -385,7 +385,7 @@ Lifetime Handling
 Two different lifetimes are used:
 
 - **System lifetime** (default 30 years): The analysis period for NPV and LCOE. Passed as a parameter to ``calculate_kpis()``.
-- **Technical lifetime** (default 40 years per asset): How long each asset lasts. Extracted from ESDL ``costInformation.technicalLifetime``. When an asset's technical lifetime is shorter than the system lifetime, the cost calculator includes replacement costs.
+- **Technical lifetime** (default 30 years per asset): How long each asset lasts. Extracted from ESDL ``costInformation.technicalLifetime``. When an asset's technical lifetime is shorter than the system lifetime, the cost calculator includes replacement costs.
 
 Energy Calculator
 ^^^^^^^^^^^^^^^^^

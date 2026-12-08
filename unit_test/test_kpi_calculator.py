@@ -1811,6 +1811,43 @@ class EacTcoCalculatorTest(unittest.TestCase):
 
         self.assertGreater(eac_high, eac_low)
 
+    def test_eac_warns_for_assets_with_capex_on_the_fallback_rate(self) -> None:
+        """An asset with CAPEX and no discount_rate is named in a warning; others are not."""
+        from kpicalculator.adapters.common_model import Asset, AssetType, EnergySystem
+
+        def make(name: str, investment: float, rate: float | None) -> Asset:
+            return Asset(
+                id=name,
+                name=name,
+                asset_type=AssetType.PRODUCER,
+                investment_cost=investment,
+                investment_cost_unit="EUR",
+                discount_rate=rate,
+            )
+
+        system = EnergySystem(
+            name="System",
+            assets=[
+                make("no_rate", 1000.0, None),
+                make("with_rate", 1000.0, 5.0),
+                make("no_capex", 0.0, None),
+            ],
+        )
+        with self.assertLogs(_FINANCIAL_LOGGER, "WARNING") as logs:
+            FinancialCalculator(system).get_asset_financial_breakdown(30.0, 5.0)
+        self.assertEqual(len(logs.records), 1)
+        message = logs.records[0].getMessage()
+        self.assertIn("no_rate", message)
+        self.assertNotIn("with_rate", message)
+        self.assertNotIn("no_capex", message)
+        self.assertIn("fallback 5.0%", message)
+
+    def test_calculate_eac_warns_once_for_assets_on_the_fallback_rate(self) -> None:
+        system = self._make_system(investment=1000.0)
+        with self.assertLogs(_FINANCIAL_LOGGER, "WARNING") as logs:
+            FinancialCalculator(system).calculate_eac(5.0)
+        self.assertEqual(len(logs.records), 1)
+
     def test_eac_per_asset_discount_rate_overrides_fallback(self) -> None:
         """Per-asset discount_rate takes precedence over the fallback parameter.
 

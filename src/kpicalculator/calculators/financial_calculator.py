@@ -261,6 +261,7 @@ class FinancialCalculator:
                 f"discount_rate must be between 0 and 100 (got {discount_rate})."
             )
 
+        self._warn_assets_on_fallback_rate(discount_rate)
         eac = 0.0
 
         for asset in self.energy_system.assets:
@@ -479,6 +480,7 @@ class FinancialCalculator:
                 f"discount_rate must be between 0 and 100 (got {discount_rate})."
             )
 
+        self._warn_assets_on_fallback_rate(discount_rate)
         result: dict[str, AssetFinancialResult] = {}
         full_years, fraction = self._split_lifetime(system_lifetime)
 
@@ -997,6 +999,22 @@ class FinancialCalculator:
             return cost / asset.cop
 
         return cost
+
+    def _warn_assets_on_fallback_rate(self, fallback_rate: float) -> None:
+        """Warn once about assets with CAPEX that have no discount rate of their own."""
+        names = [
+            asset.name
+            for asset in self.energy_system.assets
+            if asset.discount_rate is None and (asset.investment_cost or asset.installation_cost)
+        ]
+        if names:
+            logger.warning(
+                "%d asset(s) with CAPEX have no discountRate and use the fallback %s%% "
+                "in NPV and EAC (MESIDO uses 0%%): %s",
+                len(names),
+                fallback_rate,
+                ", ".join(names),
+            )
 
     def _get_effective_discount_rate(self, asset: Asset, fallback_rate: float) -> float:
         """Return the discount rate to use for an asset, in percentage.

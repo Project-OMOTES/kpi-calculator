@@ -797,5 +797,28 @@ class TestPasswordlessFlagPlumbing(unittest.TestCase):
             EsdlAdapter(None, True)  # type: ignore[misc]
 
 
+class TestTechnicalLifetimeDefault(unittest.TestCase):
+    """Test the technical lifetime used when the ESDL gives none."""
+
+    def setUp(self) -> None:
+        from kpicalculator.adapters.esdl_adapter import EsdlAdapter
+
+        self.adapter = EsdlAdapter()
+
+    def test_missing_and_zero_lifetime_default_to_30_years(self) -> None:
+        from esdl import esdl
+
+        for lifetime in (None, 0.0):
+            with self.subTest(lifetime=lifetime):
+                asset = esdl.GenericProducer(name="producer", technicalLifetime=lifetime)
+                self.assertEqual(self.adapter._get_tech_lifetime(asset), 30.0)
+
+    def test_given_lifetime_is_kept(self) -> None:
+        from esdl import esdl
+
+        asset = esdl.GenericProducer(name="producer", technicalLifetime=15.0)
+        self.assertEqual(self.adapter._get_tech_lifetime(asset), 15.0)
+
+
 if __name__ == "__main__":
     unittest.main()

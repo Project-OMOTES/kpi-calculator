@@ -427,6 +427,40 @@ class TestCostsFromEsdlString(unittest.TestCase):
                     ],
                 )
 
+    def test_unknown_unit_value_skips_the_discount_rate(self) -> None:
+        for attribute in ("unit", "multiplier", "perUnit", "perMultiplier", "perTimeUnit"):
+            with self.subTest(attribute):
+                attributes = {"unit": "PERCENT", attribute: "UNKNOWN"}
+                unit_xml = " ".join(f'{name}="{value}"' for name, value in attributes.items())
+                producer = (
+                    '<asset xsi:type="esdl:GenericProducer" id="p" name="p" power="4000000">'
+                    '<costInformation id="costs">'
+                    '<discountRate xsi:type="esdl:SingleValue" id="rate" value="5">'
+                    '<profileQuantityAndUnit xsi:type="esdl:QuantityAndUnitType" id="q" '
+                    f"{unit_xml}/></discountRate></costInformation></asset>"
+                )
+
+                with self.assertLogs(_ADAPTER_LOGGER, level="WARNING") as cm:
+                    system = EsdlAdapter().load_from_string(_esdl_with_asset(producer))
+
+                self.assertIsNone(system.assets[0].discount_rate)
+                self.assertTrue(any(f"{attribute}=unknown" in line for line in cm.output))
+
+    def test_unit_reference_without_target_skips_the_discount_rate(self) -> None:
+        producer = (
+            '<asset xsi:type="esdl:GenericProducer" id="p" name="p" power="4000000">'
+            '<costInformation id="costs">'
+            '<discountRate xsi:type="esdl:SingleValue" id="rate" value="5">'
+            '<profileQuantityAndUnit xsi:type="esdl:QuantityAndUnitReference"/>'
+            "</discountRate></costInformation></asset>"
+        )
+
+        with self.assertLogs(_ADAPTER_LOGGER, level="WARNING") as cm:
+            system = EsdlAdapter().load_from_string(_esdl_with_asset(producer))
+
+        self.assertIsNone(system.assets[0].discount_rate)
+        self.assertTrue(any("unit reference is missing" in line for line in cm.output))
+
     def test_asset_types_without_a_size_attribute_load(self) -> None:
         """A Battery has no volume and a HybridHeatPump has no power."""
         cases = [
