@@ -721,16 +721,17 @@ class EsdlAdapter(BaseAdapter):
     def _unsupported_percent_fields(unit_spec: esdl.QuantityAndUnitType) -> list[str]:
         """Return the unit fields that stop a value being a plain annual percentage."""
         unsupported = []
-        if unit_spec.unit is not esdl.UnitEnum.PERCENT:
-            unsupported.append(f"unit={unit_spec.unit.name}")
-        if unit_spec.perUnit is not esdl.UnitEnum.NONE:
-            unsupported.append(f"perUnit={unit_spec.perUnit.name}")
-        if unit_spec.multiplier is not esdl.MultiplierEnum.NONE:
-            unsupported.append(f"multiplier={unit_spec.multiplier.name}")
-        if unit_spec.perMultiplier is not esdl.MultiplierEnum.NONE:
-            unsupported.append(f"perMultiplier={unit_spec.perMultiplier.name}")
-        if unit_spec.perTimeUnit not in (esdl.TimeUnitEnum.NONE, esdl.TimeUnitEnum.YEAR):
-            unsupported.append(f"perTimeUnit={unit_spec.perTimeUnit.name}")
+        # pyESDL loads an enum value that it does not know as None
+        for attribute, accepted in (
+            ("unit", (esdl.UnitEnum.PERCENT,)),
+            ("perUnit", (esdl.UnitEnum.NONE,)),
+            ("multiplier", (esdl.MultiplierEnum.NONE,)),
+            ("perMultiplier", (esdl.MultiplierEnum.NONE,)),
+            ("perTimeUnit", (esdl.TimeUnitEnum.NONE, esdl.TimeUnitEnum.YEAR)),
+        ):
+            value = getattr(unit_spec, attribute)
+            if value not in accepted:
+                unsupported.append(f"{attribute}={'unknown' if value is None else value.name}")
         return unsupported
 
     def _read_discount_rate(self, asset_name: str, cost_info: esdl.CostInformation) -> float | None:
@@ -747,9 +748,16 @@ class EsdlAdapter(BaseAdapter):
             return None
         unit_spec = profile.profileQuantityAndUnit
         if isinstance(unit_spec, esdl.QuantityAndUnitReference):
+            if unit_spec.reference is None:
+                self.logger.warning(
+                    "Asset '%s': discountRate skipped, its unit reference is missing; "
+                    "the default rate is used.",
+                    asset_name,
+                )
+                return None
             unit_spec = unit_spec.reference
-        # No unit is read as plain PERCENT. Otherwise only an annual percentage is
-        # accepted: no perUnit or multipliers, and perTimeUnit NONE or YEAR.
+        # A missing profileQuantityAndUnit is read as plain PERCENT. Otherwise only an annual
+        # percentage is accepted: no perUnit or multipliers, and perTimeUnit NONE or YEAR.
         if unit_spec is not None:
             unsupported = self._unsupported_percent_fields(unit_spec)
             if unsupported:
